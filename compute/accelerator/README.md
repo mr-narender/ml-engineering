@@ -6,7 +6,7 @@ There exist two main ML workloads - training and inference. There is also the fi
 
 In language models during inference the generation is performed in a sequence - one token at a time. So it has to repeat the same `forward` call thousands of times one smallish `matmul` (matrix multiplication or GEMM) at a time. And this can be done on either an accelerator, like GPU, or some of the most recent CPUs, that can handle inference quite efficiently.
 
-During training the whole sequence length is processed in one huge `matmul` operation. So if the sequence length is 4k long, the training of the same model will require a compute unit that can handle 4k times more operations than inference and do it fast. Accelerators excel at this task. In fact the larger the matrices they have to multiply, the more efficient the compute.
+During training the whole sequence length is processed in one huge `matmul` operation. So if the sequence length is 4Ki long, the training of the same model will require a compute unit that can handle 4Ki times more operations than inference and do it fast. Accelerators excel at this task. In fact the larger the matrices they have to multiply, the more efficient the compute.
 
 The other computational difference is that while both training and inference have to perform the same total amount of `matmul`s in the `forward` pass, in the `backward` pass, which is only done for training, an additional 2x times of `matmul`s is done to calculate the gradients with regards to inputs and weights. And an additional `forward` is performed if activations recomputation is used. Therefore the training process requires at 3-4x more `matmul`s than inference.
 
@@ -969,7 +969,7 @@ These are possible future competitors to the big boys.
 
 They typically target inference.
 
-- [TensTorrent](https://tenstorrent.com), [n150s/n300s specs](https://docs.tenstorrent.com/aibs/wormhole/index.html#specificationsrequirements)
+- [Tenstorrent](https://tenstorrent.com), [Blackhole cards](https://tenstorrent.com/en/hardware/blackhole) and the 32-chip [Galaxy server](https://tenstorrent.com/en/hardware/galaxy). The "664 TFLOPS Block FP8" quoted for a p150 card is the rate of the matrix engine's fastest "math fidelity", one pass over the top mantissa bits. A full-precision bf16 matmul takes 4 passes, 166 TFLOPS, as tt-metal's [GEMM report](https://github.com/tenstorrent/tt-metal/blob/main/tech_reports/GEMM_FLOPS/GEMM_FLOPS.md) explains and measures. Each chip has 32GB of GDDR6 at 512GB/s. Tenstorrent sells Blackhole mainly in Galaxy servers, and quotes 23 PFLOPS "Block FP8" for the 32 chips, against the 15.8 PFLOPS of dense FP8 of an 8x H100 node and the 36 PFLOPS of an 8x B200 node. At full bf16 precision a Galaxy runs at a quarter of that rate, about 5.8 PFLOPS, against those nodes' 7.9 and 18 PFLOPS of dense bf16. Its 1TB of GDDR6 runs at 16TB/s in all, against the 26.8TB/s of an 8x H100 node's 640GB of HBM3.
 - [d-Matrix](https://www.d-matrix.ai), [specs](https://www.d-matrix.ai/product/)
 
 
@@ -1050,7 +1050,7 @@ On what comes after Gaudi: Falcon Shores was to replace it and was canceled. Gau
 
 The Intel GPU D-series, code-named Crescent Island, is Intel's inference-oriented Xe3P data-center accelerator; the first product is the **Intel GPU D270**, launched at OCP 2026 (2026-10-12) with customer sampling in H2-2026. It is an inference-only part - Intel removed the 3D-graphics and ray-tracing hardware - built from 32 Xe3P cores, 256 XMX matrix engines and 32MB of unified L2.
 
-Its defining choice is LPDDR5X instead of HBM: Intel's own PCIe card ships with 160GB, and ODM partners can build cards up to 480GB, at 1.5TBps of bandwidth (a 1280-bit bus running LPDDR5X at 9.6Gbps) - trading HBM-class bandwidth for large capacity and lower cost, aimed at memory-bound inference (Intel cites up to ~300B params on one card and >1T params across an 8-GPU server). It is a 350W air-cooled PCIe 5.0 x16 card.
+Its defining choice is LPDDR5X instead of HBM: Intel's own PCIe card ships with 160GB, and ODM partners can build cards up to 480GB, at 1.5TBps of bandwidth (a 1280-bit bus running LPDDR5X at 9.6Gbps) - trading HBM-class bandwidth for large capacity and lower cost, aimed at memory-bound inference (Intel cites up to ~300B params on one card and 1T+ params across an 8-GPU server). It is a 350W air-cooled PCIe 5.0 x16 card.
 
 The Xe3P XMX engines natively support the full precision ladder - FP64, FP32, TF32, FP16, BF16, dual-format FP8, FP4, the OCP MX formats (MXFP4/MXFP8) and int8/int4 - but as of launch the only compute figure Intel has published is **1.3 PFLOPS of dense FP8**; it has given no official rates for the other formats, which stay unquantified in the tables (see note 30 in the [TFLOPS table](#tflops-comparison-table)). [Intel newsroom](https://www.intel.com/content/www/us/en/newsroom/news/artificial-intelligence/intel-accelerates-open-infrastructure-agentic-ai-era.html), [Intel GPU D270 product page](https://www.intel.com/content/www/us/en/products/details/discrete-gpus/data-center-gpu/d-series.html), [OCP announcement](https://newsroom.intel.com/artificial-intelligence/intel-to-expand-ai-accelerator-portfolio-with-new-gpu), [Hot Chips 2026](https://newsroom.intel.com/client-computing/intel-outlines-architectures-for-agentic-ai-at-hot-chips-2026)
 

@@ -7,7 +7,7 @@ In the modern Machine Learning the various approaches to parallelism are used to
 
 1. Overcome GPU memory limitations. Examples:
    - fit very large models - e.g., t5-11b is 45GB in just model params
-   - fit very long sequences - e.g., 128K context length for Llama 3.1 models
+   - fit very long sequences - e.g., 128Ki context length for Llama 3.1 models
 2. significantly speed up training - finish training that would take a year in hours
 
 We will first discuss in depth various 1D parallelism techniques and their pros and cons and then look at how they can be combined into 2D and 3D parallelism to enable an even faster training and to support even bigger models. Various other powerful alternative approaches will be presented.
@@ -351,7 +351,7 @@ One of the deficiencies of TP is that it's difficult to overlap its comms with c
 
 ## Sequence Parallelism
 
-ML tasks, such as DNA sequencing, may require training with very long sequence lengths (e.g. 256K), and even normal LLMs could be trained on sequences of 10k and longer.
+ML tasks, such as DNA sequencing, may require training with very long sequence lengths (e.g. 256Ki), and even normal LLMs could be trained on sequences of 10k and longer.
 
 Self-Attention, which is a key component of Transformers, has quadratic compute complexity with respect to sequence length for standard dense attention. Kernels that materialize the full sequence-by-sequence attention matrix also require quadratic temporary memory. Memory-efficient kernels such as [FlashAttention](https://arxiv.org/abs/2205.14135) avoid storing that matrix and keep attention memory linear in sequence length without removing the quadratic compute.
 
@@ -383,14 +383,14 @@ On the diagram:
 
 5. At the end another all-to-all collective transforms output context tensor of attention computation to sequence (N/P) parallel for subsequent operators (MLP MatMul, layer norm, etc.) in the remaining modules of transformer layer block.
 
-Example: Let's consider seqlen=8K, num_heads=128 and a single node of num_gpus=8
+Example: Let's consider seqlen=8Ki, num_heads=128 and a single node of num_gpus=8
 
-1. each GPU gets a 1K-long chunk of the original sequence (`8K/8`)
+1. each GPU gets a 1Ki-long chunk of the original sequence (`8Ki/8`)
 2. each GPU gets assigned 16 sub-heads (`128/8`)
-3. a. on gpu0 before `forward` the original sequence is gathered back into 8K tokens
+3. a. on gpu0 before `forward` the original sequence is gathered back into 8Ki tokens
    b. the attention computation is done on the first 16 sub-heads
 
-The same logic is performed on the remaining 7 GPUs, each computing 8k attention over its 16 sub-heads
+The same logic is performed on the remaining 7 GPUs, each computing 8Ki attention over its 16 sub-heads
 
 You can read the specifics of the very efficient comms [here](https://github.com/deepspeedai/DeepSpeed/tree/master/blogs/deepspeed-ulysses#significant-communication-volume-reduction).
 
@@ -654,19 +654,21 @@ Notes:
 - ZeRO-1 reduces only in the last micro-batch's backward and ZeRO-2 in each one's, while ZeRO-3 and FSDP2 gather the weights anew in each micro-batch.
 - Gradients reduced in fp32 double the bytes of the gradient reductions.
 
-The model-parallel patterns send activations, so the payload is in `A` = `micro_batch_size * seqlen * hidden_size * 2` bytes, where `seqlen` is the full sequence length under TP, Megatron-LM SP, EP and PP, and the rank's share of it, `seqlen/sp` or `seqlen/cp`, under Ulysses and CP:
+The model-parallel patterns send activations, so the payload is in `A` = `micro_batch_size * seqlen * hidden_size * 2` bytes, where `seqlen` is the full sequence length under TP, Megatron-LM SP, EP and PP, and the rank's share of it, `seqlen/sp` or `seqlen/cp`, under Ulysses and CP. The counts are with full [activation checkpointing](../performance/README.md#gradient-checkpointing), which training on long sequences needs to fit in memory: each layer's backward starts by running its forward again, and the forward's collectives with it:
 
-| Pattern                | Forward                                           | Backward                                               | `A`s sent<br>per layer         |
-| :--------------------- | :------------------------------------------------ | :----------------------------------------------------- | -----------------------------: |
-| TP (Megatron-LM)       | 2 all-reduces                                     | 2 all-reduces                                          |                              8 |
-| SP (Megatron-LM)       | 2 all-gathers, 2 reduce-scatters                  | 4 all-gathers, 2 reduce-scatters                       |                             10 |
-| SP (DeepSpeed-Ulysses) | 4 all-to-alls: q, k, v and attention's output     | 4 all-to-alls                                          |                              8 |
-| CP (ring attention)    | k and v, `cp-1` times                             | k and v, `cp-1` times, and their gradients, `cp` times |                       `6*cp-4` |
-| EP                     | 2 all-to-alls per MoE layer: dispatch and combine | 2 all-to-alls per MoE layer                            |                      `4*top_k` |
-| PP                     | 1 send per stage boundary                         | 1 send per stage boundary                              | 2 per boundary per micro-batch |
+| Pattern                | Forward                                           | Backward,<br>with its forward recomputed                                                         | `A`s sent<br>per layer         |
+| :--------------------- | :------------------------------------------------ | :----------------------------------------------------------------------------------------------- | -----------------------------: |
+| TP (Megatron-LM)       | 2 all-reduces                                     | the forward's 2 all-reduces again, then 2 all-reduces                                            |                             12 |
+| SP (Megatron-LM)       | 2 all-gathers, 2 reduce-scatters                  | the forward's 2 all-gathers and 2 reduce-scatters again, then 4 all-gathers, 2 reduce-scatters   |                             14 |
+| SP (DeepSpeed-Ulysses) | 4 all-to-alls: q, k, v and attention's output     | the forward's 4 all-to-alls again, then 4 all-to-alls                                            |                             12 |
+| CP (ring attention)    | k and v, `cp-1` times                             | k and v, `cp-1` times for the forward again, then `cp-1` times, and their gradients, `cp` times  |                       `8*cp-6` |
+| EP                     | 2 all-to-alls per MoE layer: dispatch and combine | the forward's 2 all-to-alls per MoE layer again, then 2 all-to-alls per MoE layer                |                      `6*top_k` |
+| PP                     | 1 send per stage boundary                         | 1 send per stage boundary                                                                        | 2 per boundary per micro-batch |
 
 Notes:
 
+- Without activation checkpointing the backward doesn't run the forward again, and sends what the Forward column sends once less: 8 `A`s per layer for TP and Ulysses, 10 for Megatron-LM SP, `6*cp-4` for CP and `4*top_k` for EP. PP sends the same either way, as each stage keeps the activations it received and recomputes from them.
+- Activation checkpointing doesn't change the data-parallel table: ZeRO-3 and FSDP2 (ZeRO-3 mode) recompute each layer with the weights they gather for its backward anyway, and FSDP2 (ZeRO-2 mode) with the ones it kept from the forward.
 - Megatron-LM SP's 2 extra all-gathers in backward gather again the LayerNorm output it keeps only a share of, as [Megatron-LM's SP](#megatron-lms-sp) explains.
 - With grouped-query attention, k and v are smaller than `A` by the ratio of key-value heads to query heads, which makes Ulysses and CP send less.
 - CP's gradients of k and v take one more step than k and v, back to the rank that holds them.
@@ -758,13 +760,13 @@ which would be insignificant comparatively to the compute time, especially if so
 
 Also the DeepSpeed team empirically [benchmarked a 176B model](https://github.com/deepspeedai/DeepSpeed/issues/2928#issuecomment-1463041491) on 384 V100 GPUs (24 DGX-2 nodes) and found that:
 
-1. With 100Gbps IB, we only have <20TFLOPS per GPU (bad)
+1. With 100Gbps IB, we only have under 20TFLOPS per GPU (bad)
 2. With 200-400Gbps IB, we achieve reasonable TFLOPS around 30-40 per GPU (ok)
 3. For 800Gbps IB, we reach 40+TFLOPS per GPU (excellent)
 
 To remind the peak TFLOPS for NVIDIA V100 at fp16 is [125TFLOPS](https://www.nvidia.com/en-gb/data-center/tesla-v100/).
 
-But be careful here - this benchmark is for V100s! Which is about 2-3x slower than A100, and 4-8x slower than H100 for half-precision. So the comms have to be at least 4-8x faster for H100 nodes to match the above table at half precision. We need more benchmarks with more recent hardware.
+But be careful here - this benchmark is for V100s! Which is about 2-3x slower than A100, and 4-8x slower than H100 for half-precision. So the comms have to be at least 4-8x faster for H100 nodes to match the above table at half precision. For 4 8x H200 nodes, ZeRO-2, ZeRO-3 and FSDP2 were measured from 25 to 400GBps per node in [How much inter-node bandwidth training needs](../../network/README.md#how-much-inter-node-bandwidth-training-needs), and the communication each parallelism leaves exposed on 8x B200 nodes is in [Exposed Communication by Parallelism Pattern](../../network/exposed-communication.md).
 
 footnote: the 2-3x range is because the official specs claim 3x TFLOPS increase for V100->A100, and A100->H100 each, but users benchmarking the difference report at most 2.5x improvements.
 
