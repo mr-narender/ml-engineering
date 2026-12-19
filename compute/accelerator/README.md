@@ -306,7 +306,7 @@ Notes and sources - the `Notes` column of both tables points here. Numbers run f
 11. Trainium2 also supports FP8/FP16/BF16/TF32 @ 2563TFLOPS w/ 4:1 sparsity. See [AWS Trainium2 architecture documentation](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/arch/neuron-hardware/trainium2.html).
 12. [NVIDIA H100 specifications](https://www.nvidia.com/en-us/data-center/h100/) - covers both the SXM and PCIe rows
 13. [Google Cloud TPU v6e documentation](https://docs.cloud.google.com/tpu/docs/v6e)
-14. GH200 - same note as GB200 - this is 2 GPUs in one package, so the table includes specs per chip w/o sparsity. See [NVIDIA GH200 Grace Hopper Superchip specifications](https://www.nvidia.com/en-us/data-center/grace-hopper-superchip/).
+14. GH200 is one Hopper GPU and a Grace CPU in one package; the table lists the GPU's specs w/o sparsity. See [NVIDIA GH200 Grace Hopper Superchip specifications](https://www.nvidia.com/en-us/data-center/grace-hopper-superchip/).
 15. I didn't include `NVIDIA H100 dual NVL` as it's, well, 2x GPUs - so it won't be fair - it's the same FLOPS as H100 but 2x everything, plus at has a bit more memory (94GiB per chip, as compared to 80GiB H100) and the memory is a bit faster.
 16. H200 is the same as H100 but has 141GiB vs 80GiB of HBM memory, and its memory is faster, HBMe@4.8TBps vs HBM@3.35TBps - so basically H200 solves the memory-bandwidth and memory-capacity bottlenecks of H100. See [NVIDIA H200 specifications](https://www.nvidia.com/en-us/data-center/h200/).
 17. [AMD Instinct MI300X specifications](https://www.amd.com/en/products/accelerators/instinct/mi300/mi300x.html)
@@ -446,9 +446,17 @@ General notes:
 - MI325X was measured on 2026-10-05 with the unchanged version 4 finder at [`30ddd970`](https://github.com/stas00/ml-engineering/commit/30ddd97054eb01035c0a5079a58f011df603b525), with siblings idle. These are best-MAMF single-run pairs, not repeat medians or full-node results. FP8 input and output use the listed vendor format. See the [measurement details](https://github.com/stas00/ml-engineering/pull/140) for repeat ranges and higher MSMF results from separate runs.
 - AMD MI250X has 2 GCDs - so the theoretical TFLOPS needs to be halved, as a single matmul uses only 1 of them and 383TFLOPS is reported for 2 GCDs.
 
-**Why MSMF is well below Theory (and why that is not a broken GPU):** the advertised peak assumes the Tensor Cores run at their *Tensor Core clock* the whole time (B200 1856 MHz → 2250 bf16 TFLOPS, see the [clock table](#clock-speed)). A dense matmul that actually fills the SMs draws the full power limit (B200 1000 W / B300 1100 W / H200 700 W — each GPU's default limit on the node measured; a DGX B300 lowers the B300's to 1000 W), and on Blackwell the SM clock then settles well below the Tensor Core clock (B200 1399–1443 MHz and B300 1383–1445 MHz, against 1856 MHz). Rough ceiling: `Theory × sustained_clk / tensor_core_clk` ≈ `2250 × 1421/1856 ≈ 1723` on B200, taking the middle of its measured 1399–1443 MHz — in the ballpark of the measured 1439 MSMF (the rest is real-kernel overhead). Hopper differs: a smaller shape can hold its saturated SM clock above the 1830 MHz Tensor Core clock while still pinned at the power limit (H200 MSMF at 1860–1918 MHz), so there the clock explains none of the gap, and H200's MSMF is still a sustained rate.
+**Why MSMF is well below Theory (and why that is not a broken GPU):** the advertised peak assumes the Tensor Cores run at their *Tensor Core clock* the whole time (B200 1856 MHz → 2250 bf16 TFLOPS, see the [clock table](#clock-speed)). The bf16 MSMF runs in this table ran near their GPUs' power limits (B200 1000 W, B300 1100 W, H200 700 W), and what that does to the clock differs by GPU:
 
-**Why MAMF sits above MSMF:** MAMF is a short unsaturated burst. The two headlines often land on *different* shapes — a fat GEMM can be the better boost burst, a skinnier one the better sustained rate (or the reverse). Concretely (B300, GPU 0 of a node): `6656×9472×4096` bursts at **2032 MHz / 281 W → 1962 TFLOPS** (MAMF) but holds 1526 TFLOPS once saturated; `2560×18944×3584` bursts at only 1905 TFLOPS, at the same 2032 MHz, yet holds **1445 MHz / 1071 W → 1541 TFLOPS** (MSMF). `mamf-finder.py` times queued bursts after an idle and reports the median of the 5 fastest iterations whose sampled clock reached boost, so a throttled/base-clock reading can't masquerade as MAMF. After both headlines it prints each winning shape in both regimes. AMD MI300X has no such burst: it reaches its 750 W cap within the first ~4 ms kernel, so its MAMF is only 1-4% above MSMF and is a noisy reading of the same throttled state - use MSMF.
+- **B200:** NVML, the library `nvidia-smi` reads the clock from, reports 1399–1443 MHz, against 1856 MHz, and that reading runs [high](../../training/performance/README.md#measuring-tfu): in one run on GPU 0 of a B200 node, with its siblings idle, NVML reported 1433 MHz for an MSMF of 1463 at 3072×18944×4608, while Nsight Systems counted 1292 MHz inside the matmul kernel. With the counted clock the ceiling is `2250 × 1292/1856 ≈ 1566`, of which 1463 is 93%: the clock explains about 30 of the 35 points by which this run falls short of Theory (65.0%).
+- **B300:** NVML reports 1383–1445 MHz. Sustained, that was within 2% of the counted clock (1342 against 1340 MHz at the same shape, 1409 against 1385 MHz at 2560×18944×3584); in the short burst it read 17–20% high (2032 MHz reported, 1692–1730 MHz counted).
+- **H200:** at its MSMF shape (1536×2816×6144, much smaller than B200's) NVML reports 1860–1918 MHz, above the 1830 MHz Tensor Core clock. If that reads about 12% high, as an H200's did at the power limit in [Measuring TFU](../../training/performance/README.md#measuring-tfu), the counted clock would be about 1665–1720 MHz, and the clock would explain only about 6–9 of the 24 points by which H200's MSMF falls short of Theory (76.3%); most of the gap would come from something else.
+
+**Why MAMF is usually above MSMF:** MAMF is measured in a short burst after an idle gap, MSMF once the GPU is saturated.
+
+- The two often land on *different* shapes. On GPU 0 of a B300 node, `6656×9472×4096` bursts at a reported **2032 MHz / 281 W → 1962 TFLOPS** (MAMF) but holds 1526 TFLOPS once saturated; `2560×18944×3584` bursts at only 1905 TFLOPS, at the same reported 2032 MHz, yet holds **1445 MHz / 1071 W → 1541 TFLOPS** (MSMF).
+- `mamf-finder.py` times queued bursts after an idle and reports the median of the 5 fastest iterations whose sampled clock reached boost; if no candidate reaches it, the finder falls back to the fastest candidate and warns that its MAMF is a base/throttled-clock reading. The sampled clock is the reported one, which reads high in a burst (see the B300 bullet above). It also prints each winning shape in both regimes.
+- AMD MI300X has no such burst: it reaches its 750 W cap within the first ~4 ms kernel, so its MAMF is only 3-4% above MSMF and is a noisy reading of the same throttled state - use MSMF.
 
 Also it's important to understand that knowing the Maximum Achievable Matmul TFLOPS at some particular shape like `4352x3840x13568` doesn't mean you can expect to get the same performance in your real application because chances are low that you will ever hit that exact shape. Instead, to know your system well, you'd run the [MAMF Finder](benchmarks/README.md#maximum-achievable-and-sustainable-matmul-flops-finder) with the actual shapes your model is using during its training. This really is the main intention of this tool. You will have a good sense of when you can stop optimizing by comparing the TFLOPS reported by your training to Maximum Achievable MatMul TFLOPS you measured on your specific accelerator cluster.
 
@@ -525,7 +533,20 @@ Notes:
 
 Beware that sometimes memory specs may not be very clear about what GB means. Sometimes it's GiB (`2**30` bytes), but written as GB. At other times it's actually GB (`10**9` bytes). Bandwidth (`GBps`, `TBps`) almost always means decimal units (`1GBps = 10**9` bytes per second). To convert GiB to GB: `x * 2**30 / 10**9`. To convert from GB to GiB: `x * 10**9 / 2**30`. Most often, memory size will be in GiB (with the `i` omitted), while bandwidth will use decimal GBps or TBps.
 
-To make things even more confusing, the advertised capacity isn't always what you actually get to use. One possible explanation for NVIDIA B200's 192GB and 180GB figures is that it physically has 192GiB of HBM3e - 8 stacks of 24GiB each (these are GiB and not decimal GB: DRAM die density is inherently binary, so a stack of 8x 24Gbit dies is `8*24*2**30/8 = 24GiB`, and 8 stacks give 192GiB - vendors just print it as "192GB"). Under this interpretation, only about 180GiB is usable in HGX/DGX systems and the rest is reserved, e.g. for ECC; `192*15/16 = 180` exactly, suggesting that 1/16 is held back. So the 192-versus-180 difference would be physical versus usable capacity, not GB versus GiB, and this is why the table below lists NVIDIA's 180GB hardware/platform figure. However, the 192GiB physical capacity, eight-stack layout, binary-unit interpretation, and 1/16 reservation are derived from arithmetic: NVIDIA has not officially documented this relationship, and the actual hardware layout or memory accounting could differ. Measured with torch on HGX nodes, a B200 reports 182631MiB (191.5GB, 178.4GiB) and a B300 274113MiB (287.4GB, 267.7GiB). These readings sit just under both the decimal 192 and 288GB and the binary 180 and 270GiB, so they don't settle which interpretation is right. B300's 288GB and 270GB figures have the same ratio: `288*15/16 = 270`.
+To make things even more confusing, the advertised capacity isn't always what you actually get to use. NVIDIA quotes 192GB for a Blackwell GPU ([Inside NVIDIA Blackwell Ultra](https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/), Table 2) but 180GB per GPU for HGX B200, 1.44TB for 8 ([HGX reference architecture](https://docs.nvidia.com/reference-architectures/hgx-ai-factory-h100-h200-b200/components)). One possible explanation is that a B200 physically has 192GiB of HBM3e - 8 stacks of 24GiB each (these are GiB and not decimal GB: DRAM die density is inherently binary, so a stack of 8x 24Gbit dies is `8*24*2**30/8 = 24GiB`, and 8 stacks give 192GiB - vendors just print it as "192GB"). Under this interpretation, only about 180GiB is usable in HGX/DGX systems: `192*15/16 = 180` exactly, suggesting that 1/16 is held back or disabled. So the 192-versus-180 difference would be physical versus usable capacity, not GB versus GiB, and this is why the table below lists NVIDIA's 180GB hardware/platform figure.
+
+However, these B200 figures - the 192GiB physical capacity, the eight-stack layout, the binary units and the 1/16 - are inferred from arithmetic; NVIDIA hasn't documented them:
+
+- The NVIDIA Management Library (NVML) reports a 7680-bit memory bus on both B200 and B300, 15/16 of the 8192 bits that eight full 1024-bit HBM3e stacks would give; the matching fraction doesn't establish a common cause or the physical stack count.
+- B300's 288GB and 270GB figures have the same 15/16 ratio (`288*15/16 = 270`), but even its layout isn't settled: NVIDIA's [Inside NVIDIA Blackwell Ultra](https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/) lists its HBM as "Eight 12-Hi stacks", while the same post's correction note says it was updated "to show the proper 12 HBM stacks instead of 8".
+- If GB200 also has 192GiB physical, its 186GB per GPU would mean 1/32 held back, not 1/16, so the share isn't the same on every system.
+
+What the GPUs report:
+
+- torch: 182631MiB on a B200 (torch labels it MB), 178.4GiB or 191.5GB, and 274113MiB on a B300, 267.7GiB or 287.4GB.
+- `nvidia-smi`: 183359MiB on a B200, 179.1GiB or 192.3GB, and 275040MiB on a B300, 268.6GiB or 288.4GB.
+
+Both readings are more than 180 and 270 decimal GB, so NVIDIA's usable figures aren't decimal GB, and `nvidia-smi`'s are more than 192 and 288 decimal GB, so the physical capacity isn't exactly 192 or 288 decimal GB either. Neither shows how much memory is physically there.
 
 Typically, the more on-device memory an accelerator has, the better its performance. At any given time usually most of the model weights aren't being used as they wait for their turn to be processed and thus large memory allows more of the model to be on the accelerator memory and immediately available for access and update. When there is not enough memory, sometimes the model has to be split across multiple accelerators, or offloaded to CPU and/or disk.
 
@@ -537,20 +558,20 @@ Here are the memory specs for the recent high end accelerators (some aren't GA y
 | :-------------------- | -------------: | :---- | --------------------------: |
 | AMD MI355X            |            288 | HBM3e |                        8.00 |
 | AMD MI350X            |            288 | HBM3e |                        8.00 |
-| NVIDIA B300 SXM       |            270 | HBM3e |                        8.00 |
+| NVIDIA B300 SXM       |            270 | HBM3e |                        7.70 |
 | AMD MI325X            |            256 | HBM3e |                        6.00 |
 | AMD MI300X            |            192 | HBM3  |                        5.30 |
 | NVIDIA GB200 SXM      |            186 | HBM3e |                        8.00 |
-| NVIDIA B200 SXM       |            180 | HBM3e |                        8.00 |
-| NVIDIA GH200 SXM (2)  |            141 | HBM3e |                        4.80 |
+| NVIDIA B200 SXM       |            180 | HBM3e |                        7.70 |
+| NVIDIA GH200 SXM (2)  |            144 | HBM3e |                        4.90 |
 | NVIDIA H200 SXM       |            141 | HBM3e |                        4.80 |
 | NVIDIA H200 NVL       |            141 | HBM3e |                        4.80 |
 | Intel Gaudi3          |            128 | HBM2e |                        3.70 |
 | AMD MI250             |            128 | HBM2e |                        3.28 |
 | AMD MI250X            |            128 | HBM2e |                        3.28 |
 | NVIDIA GH200 SXM (1)  |             96 | HBM3  |                        4.00 |
-| Intel Gaudi2          |             96 | HBM2e |                        2.46 |
 | AWS Trainium2 / Ultra |             96 | HBM3  |                        2.90 |
+| Intel Gaudi2          |             96 | HBM2e |                        2.46 |
 | Google TPU v5p        |             95 | HBM2e |                        2.76 |
 | NVIDIA H100 SXM       |             80 | HBM3  |                        3.35 |
 | NVIDIA A100 SXM       |             80 | HBM2e |                        2.00 |
@@ -559,6 +580,8 @@ Here are the memory specs for the recent high end accelerators (some aren't GA y
 | NVIDIA L40S           |             48 | GDDR6 |                        0.86 |
 | Google TPU v4         |             32 | HBM2  |                        1.20 |
 | Google TPU v5e        |             16 | HBM2  |                        0.82 |
+
+NVIDIA's B200, B300 and GB200 rows are its per-GPU platform figures, which the 192-versus-180 explanation above suggests are net of reserved memory. The TPU v5p row is net too: Google lists 95GiB usable out of 96GiB physical. The other rows are the vendors' headline capacities.
 
 **Announced, availability not confirmed:**
 
@@ -574,7 +597,7 @@ Notes:
 
 * Intel GPU D270 (Crescent Island) is the memory-capacity outlier here: it uses LPDDR5X rather than HBM, trading bandwidth for capacity and cost. The `480` is the maximum ODM configuration; Intel's own reference PCIe card ships with `160GB`. The `1.5TBps` comes from a 1280-bit bus running LPDDR5X at 9.6Gbps - high for LPDDR, but well below the HBM parts above. See [note 30 in the TFLOPS table](#tflops-comparison-table) for sources.
 
-* The listed sizes preserve vendor-published `GB` labels. As of 2026-07-29, NVIDIA's [HGX AI Factory components](https://docs.nvidia.com/enterprise-reference-architectures/hgx-ai-factory/latest/components.html) page lists B200 at 180GB, and its [MIG table](https://www.nvidia.com/en-gb/technologies/multi-instance-gpu/) lists B200 at 180GB and GB200 at 186GB. NVIDIA's [OpenFold2 support matrix](https://docs.nvidia.com/nim/bionemo/openfold2/2.0.0/support-matrix.html) instead lists B200 at 192GB without explaining whether the discrepancy reflects physical, usable, reserved, or differently reported capacity. This table follows the hardware and platform values; the possible physical-capacity/ECC explanation above is an arithmetic derivation, not a documented NVIDIA specification.
+* The listed sizes preserve vendor-published `GB` labels. As of 2026-07-29, NVIDIA's [HGX AI Factory components](https://docs.nvidia.com/enterprise-reference-architectures/hgx-ai-factory/latest/components.html) page lists B200 at 180GB, and its [MIG table](https://www.nvidia.com/en-gb/technologies/multi-instance-gpu/) lists B200 at 180GB and GB200 at 186GB. NVIDIA's [OpenFold2 support matrix](https://docs.nvidia.com/nim/bionemo/openfold2/2.0.0/support-matrix.html) instead lists B200 at 192GB without explaining whether the discrepancy reflects physical, usable, reserved, or differently reported capacity. This table follows the hardware and platform values; the possible physical-capacity explanation above is inferred from arithmetic, not a documented NVIDIA specification.
 
 * The `NVIDIA Rubin SXM` row is the standard Rubin GPU (the `288`GB HBM4 part, sometimes called `R200`). `19.20 TBps` is NVIDIA's current per-GPU figure on the [Vera Rubin NVL72](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/) spec page - `288 GB HBM4 | 19.2 TB/s` in the single-GPU column - cut from an earlier `22` target. Rubin CPX (a separate monolithic prefill GPU; NVIDIA officially lists only `128GB GDDR7` and `30` PFLOPS NVFP4, no per-GPU bandwidth) and the later Rubin Ultra (HBM4e) are distinct parts with their own memory, not covered by this row.
 
@@ -590,13 +613,13 @@ bandwidth (bytes/sec) = memory clock (Hz) * bus width (bytes) * 2
 
 The `*2` is because HBM, like all Double Data Rate memory, transfers on both the rising and the falling clock edge - hence one transfer per half-cycle rather than per cycle. The bus width is the *whole* memory interface summed across every stack, not one stack's width, which is the easiest of the three to get wrong.
 
-Worked on a B200: `nvidia-smi -q -d CLOCK` reports a 3996MHz memory clock and the bus is 8192 bits, so 1024 bytes:
+Worked on a B200: `nvidia-smi -q -d CLOCK` reports a 3996MHz maximum memory clock and NVML a 7680-bit bus, so 960 bytes:
 
-- `3996*10**6 * 1024 * 2 / 10**12 = 8.184` TBps
+- `3996*10**6 * 960 * 2 / 10**12 = 7.67` TBps
 
-against the 8.00TBps NVIDIA publishes and this table carries. The 2.3% gap is the published figure being rounded down, not an error in the arithmetic - which is the normal outcome and the reason this is worth doing as a *cross-check* rather than as a way to obtain the number. If your result is far off rather than a couple of percent off, one of the three inputs is wrong.
+against the 7.70TBps NVIDIA publishes and this table carries. This is a *cross-check* rather than a way to obtain the number: if your result is far off rather than a percent or so off, the clock or the bus width is wrong. The bus width is the likelier one: eight full 1024-bit stacks would make 8192 bits and 8.18TBps, but a B200 reports 7680, 15/16 of that.
 
-All three inputs are readable from the accelerator itself, so nothing has to be transcribed from a spec sheet:
+Both measured inputs are readable from the accelerator itself, so nothing has to be transcribed from a spec sheet:
 
 ```python
 import torch
@@ -606,9 +629,62 @@ bw = p.memory_clock_rate * 1e3 * (p.memory_bus_width / 8) * 2 / 1e12
 print(f"{p.name}: {p.memory_clock_rate/1e6:.3f}GHz x {p.memory_bus_width}-bit bus -> {bw:.2f}TBps")
 ```
 
-Two things to watch. Take the **peak** memory clock rather than the current one - an idle accelerator clocks its memory down, so `nvidia-smi`'s `Clocks` section will read low while `Max Clocks` reads the figure this arithmetic needs, and PyTorch's `memory_clock_rate` is already the peak. And this gives the *theoretical* ceiling; what a real workload achieves is lower, which is what [Maximum Achievable Matmul FLOPS](#maximum-achievable-and-sustainable-matmul-flops-comparison-table) is to TFLOPS - see [Do more SMs give more TFLOPS?](../../training/performance/README.md#do-more-sms-give-more-tflops) for why aggregate peaks and achieved throughput diverge in general.
+PyTorch 2.14 has `memory_clock_rate` (the peak memory clock, in kHz) and `memory_bus_width` (in bits); 2.9.1 doesn't. On an older PyTorch, NVML gives the same two numbers through `pynvml`: `nvmlDeviceGetMaxClockInfo(handle, NVML_CLOCK_MEM)` in MHz and `nvmlDeviceGetMemoryBusWidth(handle)` in bits.
+
+Two things to watch:
+
+- Use the **peak** memory clock: `Max Clocks` in `nvidia-smi -q -d CLOCK`, or PyTorch's `memory_clock_rate`, rather than the current reading, which can be lower.
+- This is the *theoretical* ceiling; what a real workload achieves is lower - see [Measuring achievable memory bandwidth](#measuring-achievable-memory-bandwidth) below, and [Do more SMs give more TFLOPS?](../../training/performance/README.md#do-more-sms-give-more-tflops) for why aggregate peaks and achieved throughput diverge in general.
 
 Memory speed (bandwidth) is, of course, very important since if it's not fast enough, the compute ends up idling waiting for the data to be moved to and from the memory.
+
+#### Measuring achievable memory bandwidth
+
+The theoretical bandwidth is a ceiling, like theoretical TFLOPS (see [Maximum Achievable and Sustainable FLOPS](#maximum-achievable-and-sustainable-flops)). To see what the memory actually delivers, time a copy of a buffer from one place in the accelerator's memory to another. The buffer has to be much larger than the L2 cache, so that the cache can't serve the reads in place of the HBM. A copy reads every byte once and writes it once, so the copy tests below count twice the buffer's size; a read-only test counts it once.
+
+On NVIDIA, a copy can run on the copy engines, the GPU's dedicated data-movement units that work apart from the SMs, or as a kernel on the SMs. [NVIDIA/nvbandwidth](https://github.com/NVIDIA/nvbandwidth) measures both on every GPU of the node, built as shown in [nvbandwidth](../../network/benchmarks/README.md#nvbandwidth):
+
+```bash
+./nvbandwidth -t device_local_copy     # copy, on the copy engines
+./nvbandwidth -t device_local_read_sm  # read only, on the SMs
+```
+
+Each test prints one number per GPU in GB/s (10^9 bytes per second), using a 512MiB buffer by default; the copy-engine copy gave the same results with `-b 4096` (4GiB).
+
+The same copy in PyTorch needs 8GiB free for its two 4GiB buffers, plus CUDA's own overhead:
+
+```python
+import statistics
+import torch
+n = 4 * 2**30  # 4GiB, far larger than any L2 cache
+src = torch.randint(0, 255, (n,), dtype=torch.uint8, device="cuda")
+dst = torch.empty_like(src)
+for _ in range(5):  # warmup
+    dst.copy_(src)
+start = torch.cuda.Event(enable_timing=True)
+end = torch.cuda.Event(enable_timing=True)
+times = []
+for _ in range(20):
+    start.record(); dst.copy_(src); end.record(); end.synchronize()
+    times.append(start.elapsed_time(end) / 1e3)
+tbps = 2 * n / statistics.median(times) / 1e12  # read + write
+print(f"{tbps:.2f}TBps")
+```
+
+PyTorch runs this copy as a `cudaMemcpyAsync`, and its results matched nvbandwidth's copy-engine copy within 1%:
+
+| Accelerator     | Published<br>(TBps) | Theoretical<br>(TBps) | Read only<br>(TBps) | Copy,<br>nvbandwidth<br>(TBps) | Copy,<br>PyTorch<br>(TBps) | nvbandwidth copy /<br>theoretical |
+| :-------------- | ------------------: | --------------------: | ------------------: | -----------------------------: | -------------------------: | --------------------------------: |
+| NVIDIA H200 SXM |                 4.8 |                  4.81 |                4.71 |                           4.24 |                       4.25 |                               88% |
+| NVIDIA B200 SXM |                 7.7 |                  7.67 |                7.49 |                           6.66 |                       6.62 |                               87% |
+| NVIDIA B300 SXM |                 7.7 |                  7.67 |                7.36 |                           6.61 |                       6.57 |                               86% |
+
+- Published: NVIDIA's [H200 page](https://www.nvidia.com/en-us/data-center/h200/) and the [Blackwell technical brief](https://resources.nvidia.com/en-us-blackwell-architecture) (Table 3). NVIDIA's [Inside NVIDIA Blackwell Ultra](https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/) (Table 2) gives 8 for both B200 and B300, close to the 8.18 that a full 8192-bit bus would give; NVIDIA doesn't say where its 8 comes from.
+- H200: an 8-GPU node at a 700W power limit, torch 2.9.1. B200: an 8-GPU node at 1000W, torch 2.9.1. B300: 2 GPUs of a B300 SXM6 AC node at 1100W, torch 2.14.0. With PyTorch, each GPU alone and all GPUs at once agreed within 0.3%.
+
+The theoretical figures come from [the formula above](#how-to-calculate-theoretical-memory-bandwidth), with the memory clock and bus width NVML reports. The B200 and the B300 both run at 3996MHz on a 7680-bit bus, as in the worked example above. The H200 runs at 3201MHz on a 6016-bit bus, not the 6144 bits of six full 1024-bit stacks: `3201*10**6 * 752 * 2 / 10**12 = 4.814`.
+
+In these runs, reading alone came within about 2-4% of the theoretical figure, and a copy-engine copy about 10 percentage points below that. To judge a memory-bound kernel, compare it with the measured figure for its access pattern rather than with the spec.
 
 
 ### Caches
@@ -816,10 +892,10 @@ The table is sorted by **Power spec (W)**, highest first, followed by `N/A` entr
 | NVIDIA GB300 SXM      |              1400 | per-GPU maximum power       | 1                        |
 | AMD MI355X            |              1400 | Typical Board Power         | 2                        |
 | NVIDIA GB200 SXM      |              1200 | per-GPU maximum power       | 1                        |
+| NVIDIA B300 SXM       |              1100 | maximum TDP                 | 6; configurable          |
 | AMD MI325X            |              1000 | Typical Board Power         | 3; peak                  |
 | AMD MI350X            |              1000 | Typical Board Power         | 4                        |
 | NVIDIA B200 SXM       |              1000 | maximum TGP                 | 5                        |
-| NVIDIA B300 SXM       |              1000 | maximum TGP                 | 6                        |
 | Intel Gaudi3          |               900 | TDP                         | 7                        |
 | AMD MI300X            |               750 | Typical Board Power         | 8; peak                  |
 | NVIDIA H100 SXM       |               700 | maximum TDP                 | 9                        |
@@ -851,7 +927,7 @@ Notes:
 3. [AMD Instinct MI325X specifications](https://www.amd.com/en/products/accelerators/instinct/mi300/mi325x.html)
 4. [AMD Instinct MI350X specifications](https://www.amd.com/en/products/accelerators/instinct/mi350/mi350x.html)
 5. [NVIDIA DGX B200 power capping](https://docs.nvidia.com/dgx/dgxb200-user-guide/power-capping.html)
-6. [NVIDIA DGX B300 power capping](https://docs.nvidia.com/dgx/dgxb300-user-guide/power-capping.html). The DGX B300 documentation gives a maximum TGP of 1000W, while a B300 SXM6 AC read on 2026-12-17 reports a power limit of 1100W, both default and maximum, so the limit depends on the system.
+6. [NVIDIA Blackwell Ultra datasheet](https://resources.nvidia.com/en-us-blackwell-architecture/blackwell-ultra-datasheet) - HGX B300's maximum TDP is "Configurable up to 1,100 W" per GPU (GB300's up to 1,400 W). On 2026-12-17, `nvidia-smi` on a B300 SXM6 AC in an 8-GPU node reported 1100W as both its default and maximum power limit.
 7. [Intel Gaudi 3 AI accelerator white paper](https://www.intel.com/content/www/us/en/content-details/817486/intel-gaudi-3-ai-accelerator-white-paper.html)
 8. [AMD Instinct MI300X specifications](https://www.amd.com/en/products/accelerators/instinct/mi300/mi300x.html)
 9. [NVIDIA H100 specifications](https://www.nvidia.com/en-us/data-center/h100/)
@@ -907,12 +983,15 @@ Most common accelerators that can be either rented on compute clouds or purchase
 NVIDIA:
 - [Vera Rubin NVL72](https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/) -- the 72 GPUs supernode at NVLink speed with Grace Rubin - 36x blocks of 2x Rubin GPU + Vera CPU
 - [GB300 NVL72](https://www.nvidia.com/en-us/data-center/gb300-nvl72/) - the 72 GPUs supernode at NVLink speed with Blackwell Ultra GPUs (Grace Blackwell Ultra - 36x blocks of 2x Blackwell Ultra GPU + Grace CPU)
-- [GB200 NVL72](https://www.nvidia.com/en-us/data-center/gb200-nvl72/) - the 72 GPUs supernode at NVLink speed with B200s. (Grace Blackwell - 36x blocks of 2x B200 + Grace CPU)
-- [B300](https://www.nvidia.com/en-us/data-center/hgx/) - NVIDIA now publishes official HGX B300 platform specs and lists it as shipping, as of 2026-07-31. Note that those are 8-GPU board figures (144PFLOPS FP4 sparse, 2.1TB total memory, 14.4TBps total NVLink) so per-GPU values have to be divided out, and HBM bandwidth still isn't published there - for that the [DGX B300 datasheet](https://resources.nvidia.com/en-us-dgx-systems/dgx-b300-datasheet) remains the practical source
-- [B200](https://www.nvidia.com/en-us/data-center/hgx/) - same story: official HGX B200 platform specs published and shipping (144PFLOPS FP4 sparse, 1.4TB total memory, 14.4TBps total NVLink), with the [DGX B200 datasheet](https://resources.nvidia.com/en-us-dgx-systems/dgx-b200-datasheet) filling in what the platform page omits. Worth knowing that B300 cut FP64 hard - 10TFLOPS against B200's 296TFLOPS for an 8-GPU HGX system per the same table - so it is not a strict upgrade for double-precision work
+- [GB200 NVL72](https://www.nvidia.com/en-us/data-center/gb200-nvl72/) - the 72 GPUs supernode at NVLink speed with Blackwell GPUs. (Grace Blackwell - 36 superchips, each 2 Blackwell GPUs + a Grace CPU)
+- [B300](https://www.nvidia.com/en-us/data-center/hgx/) - NVIDIA publishes official HGX B300 platform specs and lists it as shipping, as of 2026-07-31:
+  - They are 8-GPU board figures: 144PFLOPS FP4 sparse and 108PFLOPS dense, 2.1TB total memory (270GB per GPU, not 2.1TB/8) and 14.4TBps total NVLink.
+  - HBM bandwidth isn't on that page; the [DGX B300 datasheet](https://resources.nvidia.com/en-us-dgx-systems/dgx-b300-datasheet) has it.
+  - B300 cuts FP64 hard: 10TFLOPS for HGX B300 against 296TFLOPS for HGX B200, per the same HGX page, so it is not a strict upgrade for double-precision work.
+- [B200](https://www.nvidia.com/en-us/data-center/hgx/) - like B300, official HGX B200 platform specs are published and it is shipping (144PFLOPS FP4 sparse and 72PFLOPS dense, 1.4TB total memory (1.44TB, or 180GB per GPU, in the [HGX reference architecture](https://docs.nvidia.com/reference-architectures/hgx-ai-factory-h100-h200-b200/components)), 14.4TBps total NVLink), with the [DGX B200 datasheet](https://resources.nvidia.com/en-us-dgx-systems/dgx-b200-datasheet) filling in what the platform page omits.
 - [H200](https://www.nvidia.com/en-us/data-center/h200/) - mainly the same as H100, but with more and faster memory! Widely available as of 2026-07-31.
-- [H100](https://www.nvidia.com/en-us/data-center/h100) - 2-3x faster than A100 (half precision), 6x faster for fp8, has been available on all Tier-1 compute clouds since Q4-2023.
-- [GH200](https://www.nvidia.com/en-us/data-center/grace-hopper-superchip/) - 2 chips on one card - (1) H100 w/ 96GiB HBM3 or 144GiB HBM3e + (2) Grace CPU w/ 624GiB RAM - available as of 2026-07-31. Do not confuse with H200, which is a different card.
+- [H100](https://www.nvidia.com/en-us/data-center/h100) - 2-3x faster than A100 (half precision), and adds fp8, which A100 lacks; has been available on all Tier-1 compute clouds since Q4-2023.
+- [GH200](https://www.nvidia.com/en-us/data-center/grace-hopper-superchip/) - 2 chips on one card - (1) Hopper GPU w/ 96GB HBM3 or 144GB HBM3e + (2) Grace CPU, up to 624GB of memory combined - available as of 2026-07-31. Do not confuse with H200, which is a different card.
 - [L40S](https://www.nvidia.com/en-us/data-center/l40s/) - a powerful card that is supposed to be more than 2x cheaper than H100, and it's more powerful than A100.
 - [A100](https://www.nvidia.com/en-us/data-center/a100/#specifications) - huge availability, but already getting outdated. But given the much lower cost than H100 this is still a great GPU.
 
