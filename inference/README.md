@@ -99,9 +99,11 @@ Examples:
 
 1 token Meta-Llama-3.1-8B in bf16 will need: `2 (bf16 bytes) * 2 (keys+values) * 32 (num_hidden_layers) * 4096 (hidden_size) * 8 (num_key_value_heads) / 32 (num_attention_heads)  / 10**6 = 0.131MB`. This model uses GQA so it uses 1/4th of the vanilla MHA.
 
-A batch size of 1 of 1024 tokens will need `0.131*1024 = ~134MB`.
+A batch size of 1 of 1Ki tokens will need `0.131*1024 = ~134MB`.
 
-A batch size of 128 of 1024 tokens each will need `0.131*1024*128 / 10**3 = ~17.2GB`.
+A batch size of 128 of 1Ki tokens each will need `0.131*1024*128 / 10**3 = ~17.2GB`.
+
+The context length also affects the total VRAM needed for a single sequence. With Q4_K_M weights, [Llama 3.1 8B](https://nocthost.com/tools/llm-memory-calculator/llama-3-1-8b) is estimated to use about 6.4 GB at 4K context and about 23 GB at 128K, including the KV cache and runtime overhead.
 
 The KV cache for Meta-Llama-3.1-8B would have taken 4x more memory per token if it were to use MHA, 8x less memory if it were to use MQA. It's easy to see why from the MHA/GQA/MQA/MLA diagram further below.
 
@@ -527,9 +529,9 @@ The response latency then is the number of tokens in the prompt divided by the p
 
 #### Accelerator utilization
 
-Accelerator utilization - either percentage or power measurement is a good indicator of whether your setup uses the accelerators efficiently. For example, if you use NVIDIA GPUs and you `watch -n 0.5 nvidia-smi` and you see you're at 10% "gpu util" while massively bombarding the inference server with many requests that usually means that either the inference server is very inefficient (e.g. spends a lot of time copying things back-n-forth) or it could be that the clients are inefficient at how they receive the data (i.e. too much IO blocking).
+Accelerator utilization - either percentage or power measurement is a good indicator of whether your setup uses the accelerators efficiently. For example, if you use NVIDIA GPUs and you `watch -n 0.5 nvidia-smi` and you see you're at 10% `GPU-Util` while massively bombarding the inference server with many requests that usually means that either the inference server is very inefficient (e.g. spends a lot of time copying things back-n-forth) or it could be that the clients are inefficient at how they receive the data (i.e. too much IO blocking).
 
-footnote: when I first wrote a simple benchmark using the openai client it worked fine at a low concurrency, but at a higher concurrency the inference server dropped its gpu util to 6-7%. After I replaced the client with `aiohttp` API it went up to 75%. Therefore beware that it's your benchmark that could be the culprit of bad performance reports and not the server.
+footnote: when I first wrote a simple benchmark using the openai client it worked fine at a low concurrency, but at a higher concurrency the inference server dropped its GPU utilization to 6-7%. After I replaced the client with `aiohttp` API it went up to 75%. Therefore beware that it's your benchmark that could be the culprit of bad performance reports and not the server.
 
 This is somewhat of an equivalent of using [TFLOPS to measure training efficiency](../training/performance/README.md#tflops-as-a-performance-metric).
 
@@ -650,7 +652,7 @@ This section is trying hard to be neutral and not recommend any particular frame
 
 [TensorRT-LLM](https://github.com/NVIDIA/TensorRT-LLM) (also integrated what used to be `FasterTransformer`)
 
-Supports only NVIDIA gpus.
+Supports only NVIDIA GPUs.
 
 ### SGLang
 

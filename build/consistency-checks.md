@@ -29,7 +29,7 @@ Classify each hit and normalize per this table:
 | --- | --- | --- |
 | On-device memory **capacity** (VRAM, CPU RAM, SRAM, on-chip cache) | binary `KiB/MiB/GiB/TiB` | "H100 has 80GiB", "640GiB of GPU memory", "256MiB cache", "1-2TiB of CPU memory" |
 | Any quantity **computed via `2**n`** (or reported by a tool that divides by `2**n`/`1024**n`) | binary | activation memory `.../2**30`, `torch.cuda.mem_get_info`, `see_mem_usage` output, RSS `/2**20` |
-| Benchmark **payloads that are `2**x`** | binary | `all_reduce_bench.py` sizes (`32KiB..16GiB`); it appends `iB` via `fmt_bytes` |
+| Benchmark **payloads that are `2**x`** | binary | `torch-dist-bench.py` sizes (`32KiB..16GiB`); it appends `iB` via `fmt_bytes` |
 | **Bandwidth / throughput** | decimal `GB/s`, `GBps`, `Gbps`, `TBps` | NVLink/IB/EFA rates, busbw/algbw columns |
 | **Network transmission volumes / payloads matched to decimal bandwidth** | decimal `GB` | "send 320GB over the wire (`80*4`)", ZeRO/DDP "60GB of data", `all_reduce_latency_comp.py` (`/1e9`) |
 | Model memory **footprints** written as `params × bytes` with clean decimal arithmetic | decimal `GB/MB` (**leave**) | inference "`8B × 2 = 16GB`", "`2B × 18 = 36GB`", KV-cache "`/10**6 = 0.131MB`" |
@@ -42,7 +42,7 @@ Classify each hit and normalize per this table:
 - Literal CLI/API/env values: `dd bs=1G`, `mount -o size=1G`, `systemd-run -p MemoryMax=5G`, `MEMLIMIT=5GB`, `max_shard_size="2GB"`, `nccl-tests -b 32k -e 16G`, `--shm-size=1g`, `3<<10`.
 - Verbatim third-party tool output: `ls -lh` sizes (`304K`, `5.8M`), `df -h`, `ifconfig` (`138.4 GB`), `nvidia-smi`, `rocminfo` (`4KB Alloc Granule`), PyTorch OOM messages (already emit `GiB`/`MiB`).
 
-**Author's own scripts:** when a script the author maintains prints a mislabeled unit (e.g. divides by `2**30` but prints `GB`), fix the label in the script too (e.g. `see-mem-usage.py`, `torch-dist-mem-usage.py`, `all_reduce_bench.py`). After editing any `*.py`, `python3 -m py_compile` it.
+**Author's own scripts:** when a script the author maintains prints a mislabeled unit (e.g. divides by `2**30` but prints `GB`), fix the label in the script too (e.g. `see-mem-usage.py`, `torch-dist-mem-usage.py`, `torch-dist-bench.py`). After editing any `*.py`, `python3 -m py_compile` it.
 
 Quick spot-check that the `see_mem_usage` (`[0] mp:`) output has no stale `GB`:
 
@@ -65,6 +65,8 @@ rg -n '[0-9][kKmMgG]\b' --glob '*.md' --glob '*.py'
 ```
 
 Rule: a bare `K`/`M`/`B` is allowed **only when it counts items** (tokens, parameters, samples, vocab entries, ports, lines, GPUs, dollars). If the number denotes **bytes**, give it a real unit per Check 1 (e.g. prose "64M file" → "64MB file").
+
+Token counts of 1Ki and up (sequence lengths, tokens per GPU) are written with the binary prefix: `1Ki`, `2Ki`, `4Ki`, `8Ki`, `16Ki`, `32Ki`, `64Ki`, `128Ki` tokens, in prose and tables, never `32768` or `32K`/`32k`. The author, 2026-12-03: "use 32Ki and 64Ki tokens, here and everywhere else", "not just these 2 numbers, all token counts that are 8Ki and up", "the text should be human friendly and easy to read", and to "Should 2048 and 4096 become 2Ki and 4Ki too?": "of course and everywhere else". Values a reader types (`--tokens 32768`, `SEQ_LEN=32768`), code blocks and arithmetic operands stay numeric.
 
 Leave bare: parameter/token counts (`175B`, `125M`, `10K` params, `250k` vocab, `3k` tokens), dataset names (`openwebtext-10k`, `ADE20k`), literal command sizes (`bs=1G`, `-e 16G`), verbatim `ls`/`df` output, and raw numeric values (`fp16` max `64K`, `64k` ports, `20k` scrollback lines).
 

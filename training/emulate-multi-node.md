@@ -263,7 +263,7 @@ The NCCL docs say `NCCL_MULTI_RANK_GPU_ENABLE` isn't required, since each MIG in
 
 `NCCL_NVLS_ENABLE=0` is a guard rather than a requirement. NCCL's default already leaves NVLink SHARP off in this situation, so if nothing in your environment sets that variable you can leave it alone. But many cluster images and pod specs export `NCCL_NVLS_ENABLE=1`, and when NVLink SHARP is explicitly demanded NCCL refuses to start with `NCCL_NVLS_ENABLE has been set to "1" and communicator has multiple ranks using the same NVML device`. Setting it to 0 costs nothing and makes the recipe work regardless of what the environment already exported. You can also set `NCCL_NVLS_ENABLE=2` which will automatically use NVLS when possible.
 
-The docs also tell you to set `NCCL_MNNVL_ENABLE=0`. On a node with no NVLink fabric that flag changes nothing - the same benchmark returned 142.28, 142.42 and 142.23 GBps with it unset, set to `0` and set to `1` - so it only matters on fabric-attached systems like GB200 NVL72.
+The docs also tell you to set `NCCL_MNNVL_ENABLE=0`. On a node with no NVLink fabric that flag changes nothing - the same benchmark returned ~142GBps with it unset, set to `0` and set to `1` - so it only matters on fabric-attached systems like GB200 NVL72.
 
 
 ### Carving up a GPU
@@ -291,11 +291,11 @@ Each rank must be given exactly one instance through `CUDA_VISIBLE_DEVICES`, and
 ```bash
 $ nvidia-smi -L
 [...]
-GPU 4: NVIDIA H200 (UUID: GPU-31f70a1b-dee6-617e-13c5-5c2a2fbe0013)
-  MIG 1g.35gb  Device 0: (UUID: MIG-e26b1e11-8424-5ef0-97a8-d87e519f7824)
-  MIG 1g.35gb  Device 1: (UUID: MIG-1a7d7808-5dcc-50fa-842c-2ceaa9f6e8ee)
-  MIG 1g.35gb  Device 2: (UUID: MIG-46c30315-dfa5-56d4-82f6-345f84b4d52d)
-  MIG 1g.35gb  Device 3: (UUID: MIG-6b4ff05d-689c-5bf3-8a51-3ff519c617ac)
+GPU 4: NVIDIA H200 (UUID: GPU-89230a87-f8d1-3c2b-488d-c924285555da)
+  MIG 1g.35gb  Device 0: (UUID: MIG-c162c515-ec8d-f15b-1d0d-903dbb4a8f85)
+  MIG 1g.35gb  Device 1: (UUID: MIG-a682fec9-da47-b943-ba84-3a3a6d60116f)
+  MIG 1g.35gb  Device 2: (UUID: MIG-cb591c82-6689-7b12-2433-aab8ec4c2dd8)
+  MIG 1g.35gb  Device 3: (UUID: MIG-1f103c56-d1cc-3746-5ddc-bc61b0a2ff87)
 ```
 
 Collect every rank-sized device on the node into one comma-separated variable - a GPU that is in MIG mode contributes its instances, a GPU that isn't contributes itself:
@@ -323,7 +323,7 @@ Resetting `LOCAL_RANK` to `0` is required, see [Caveats](#caveats).
 
 ### How fast do the emulated GPUs talk to each other?
 
-The emulation is only useful if the collectives aren't crawling, so here is [all_reduce_bench.py](../network/benchmarks/all_reduce_bench.py) run on MIG instances of one H200, measured against the same number of whole H200s - 4 instances against 4 real GPUs, 2 instances against 2 real GPUs.
+The emulation is only useful if the collectives aren't crawling, so here is [torch-dist-bench.py](../network/benchmarks/torch-dist-bench.py) run on MIG instances of one H200, measured against the same number of whole H200s - 4 instances against 4 real GPUs, 2 instances against 2 real GPUs.
 
 The profiles used below, all on one H200 141GB:
 
@@ -399,7 +399,7 @@ export MIG_UUIDS=$(nvidia-smi -L | perl -ne 'if (/\(UUID: (GPU-[^)]+)\)/) { push
 torchrun --nproc_per_node 8 --no-python bash -c '
 export CUDA_VISIBLE_DEVICES=$(echo $MIG_UUIDS | cut -d, -f$((LOCAL_RANK+1)))
 export LOCAL_RANK=0
-exec python all_reduce_bench.py --payload_size_in_gib 2'
+exec python torch-dist-bench.py --payload-size-in-gib 2'
 ```
 
 8 ranks, 512MiB payload:
@@ -432,7 +432,7 @@ export MIG_UUIDS=$(nvidia-smi -L | perl -ne 'if (/\(UUID: (GPU-[^)]+)\)/) { push
 torchrun --nproc_per_node 8 --no-python bash -c '
 export CUDA_VISIBLE_DEVICES=$(echo $MIG_UUIDS | cut -d, -f$((LOCAL_RANK+1)))
 export LOCAL_RANK=0
-exec python all_reduce_bench.py --payload_size_in_gib 2'
+exec python torch-dist-bench.py --payload-size-in-gib 2'
 ```
 
 8 ranks, 512MiB payload:
@@ -451,7 +451,7 @@ exec python all_reduce_bench.py --payload_size_in_gib 2'
 
 The whole GPU rescues nothing: 24 hops ran `via P2P/CUMEM` inside the partitioned GPU and 6 `via SHM/direct` to the whole one, and the ring again runs at the speed of the host-memory hops. The useful corollary is that the second device's own bandwidth doesn't matter - a whole H200 in the eighth slot gave 28.5GBps, no better than the 26.8GBps of the run where that eighth rank was a MIG instance on a second partitioned H200. So if the goal is only to get past the 7-instances-per-GPU ceiling, the second device can be any GPU CUDA will talk to, and it needs no MIG support of its own since it joins whole - one H200 plus one modest GPU is an 8-rank world.
 
-The practical rule: keep an emulated multi-GPU job inside a single physical GPU. Crossing to a second GPU costs a factor of 10 against 4 instances on one GPU (26.8 against 273.8GBps at 512MiB), and leaves you at 5% of what 8 real GPUs do. Though if you're working with a tiny model and payload it probably doesn't matter much for dev purposes.
+The practical rule: keep an emulated multi-GPU job inside a single physical GPU. Crossing to a second GPU costs a factor of 10 against 4 instances on one GPU (26.8 against ~274GBps at 512MiB), and leaves you at 5% of what 8 real GPUs do. Though if you're working with a tiny model and payload it probably doesn't matter much for dev purposes.
 
 Do keep in mind that this emulates the *topology* of a multi-GPU job and not its performance - each rank also gets only a fraction of the SMs and a fraction of the memory, so it's a development and testing tool, not a way to measure throughput.
 

@@ -8,34 +8,34 @@ A practical guide to deciding whether a GPU generation upgrade is worth its cost
 | --------------------------------- | ---------------- | ----------------------- | ----------------: |
 | Architecture                      | Hopper           | Blackwell               |                 — |
 | Compute capability                | sm90             | sm100                   |                 — |
-| Attention kernel (HF auto-select) | FlashAttention-3 | FlashAttention-4 (beta) |                 — |
+| Attention kernel (picked per GPU by the scripts) | FlashAttention-3 | FlashAttention-4 (beta) |                 — |
 | Peak bf16 TFLOPS (theoretical)    | 989              | 2250                    |         **2.28×** |
 | Peak fp8 TFLOPS (theoretical)     | 1979             | 4500                    |             2.27× |
-| HBM capacity (usable) HBM3e       | ~141GiB          | ~180GiB                 |             1.28× |
-| HBM bandwidth                     | 4.8TBps          | 8.0TBps                 |             1.67× |
-| TDP                               | 700W             | 1000W                   |             1.43× |
+| HBM capacity (usable)             | ~141GiB          | ~180GiB                 |             1.28× |
+| HBM bandwidth                     | 4.8TBps          | 7.7TBps                 |             1.60× |
+| Power limit                       | 700W             | 1000W                   |             1.43× |
 
 Theoretical peak TFLOPS is [a ceiling nobody hits in practice](../../training/performance/README.md#tflops-as-a-performance-metric) — see the [MAMF numbers below](#mamf-the-realistic-ceiling-not-the-marketing-number) for what's actually achievable. Full spec tables (all dtypes, all vendors, memory, power, clocks): [ml-engineering accelerator spec tables](../../compute/accelerator/README.md#tflops-comparison-table).
 
 ## MAMF: the realistic ceiling, not the marketing number
 
-**MAMF (Maximum Achievable Matmul FLOPS)** is the actual best-case `matmul` throughput measured on real hardware/software (perfectly-aligned max-size shapes, no sparsity) — as opposed to the theoretical peak that's physically unreachable. Use it to sanity-check whether your own training TFLOPS have room left to optimize, or whether you're already near the ceiling (measure MAMF on your own GPUs with [`mamf-finder.py`](../../compute/accelerator/benchmarks/mamf-finder.py)). Source and full comparison across multiple vendors: [MAMF comparison table](../../compute/accelerator/README.md#maximum-achievable-matmul-flops-comparison-table).
+**MAMF (Maximum Achievable Matmul FLOPS)** is the actual best-case `matmul` throughput measured on real hardware/software (the best shape a search finds, no sparsity) — as opposed to the theoretical peak that's physically unreachable. Use it as the bound for short bursts; for sustained training throughput compare against its [sustainable counterpart, MSMF (Maximum Sustainable Matmul FLOPS)](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-flops), what the GPU sustains once saturated (measure both on your own GPUs with [`mamf-finder.py`](../../compute/accelerator/benchmarks/mamf-finder.py)). Source and full comparison across multiple vendors: [MAMF comparison table](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-matmul-flops-comparison-table).
 
 **BF16:**
 
-| Accelerator   | MAMF (TFLOPS) | Theoretical | Efficiency |
-| ------------- | ------------: | ----------: | ---------: |
-| H100/H200 SXM |         794.5 |         989 |      80.3% |
-| B200 SXM      |        1745.0 |        2250 |      77.6% |
+| Accelerator | MAMF (TFLOPS) | MSMF (TFLOPS) | Theoretical (TFLOPS) | MAMF efficiency | MSMF efficiency |
+| ----------- | ------------: | ------------: | -------------------: | --------------: | --------------: |
+| H200 SXM    |           850 |           755 |                  989 |           85.9% |           76.3% |
+| B200 SXM    |          1737 |          1439 |                 2250 |           77.2% |           64.0% |
 
 **FP8:**
 
-| Accelerator | MAMF (TFLOPS) | Theoretical | Efficiency |
-| ----------- | ------------: | ----------: | ---------: |
-| H200 SXM    |        1453.4 |        1979 |      73.4% |
-| B200 SXM    |        3432.5 |        4500 |      76.3% |
+| Accelerator | MAMF (TFLOPS) | MSMF (TFLOPS) | Theoretical (TFLOPS) | MAMF efficiency | MSMF efficiency |
+| ----------- | ------------: | ------------: | -------------------: | --------------: | --------------: |
+| H200 SXM    |          1525 |          1354 |                 1979 |           77.1% |           68.4% |
+| B200 SXM    |          3350 |          2788 |                 4500 |           74.4% |           62.0% |
 
-Takeaway: the *achievable* bf16 ratio (1745/794.5 = **2.20×**) tracks the theoretical 2.28× closely because efficiency is similar on both chips (80.3% vs 77.6%). In fp8 the achievable ratio is actually *higher* than theoretical (3432.5/1453.4 = **2.36×**) because B200's fp8 path is relatively more mature (76.3%) than H200's (73.4%). Either way, **2.2–2.4× is the realistic matmul-only ceiling** for this upgrade — real training throughput will land below that once attention scaling, dense-GEMM maturity, and communication overhead are factored in (the [worked example below](#worked-example-meta-llamallama-31-8b-training-step-fa3-vs-fa4) shows exactly how much below, and why).
+Takeaway: the *achievable* bf16 ratio (1737/850 = **2.04×**) falls short of the theoretical 2.28× because H200 reaches a higher share of its peak (85.9%) than B200 (77.2%); in fp8 it's 3350/1525 = **2.20×** against a theoretical 2.27× (77.1% vs 74.4%). Sustained, the ratio is lower still: MSMF gives 1439/755 = **1.91×** in bf16 and 2788/1354 = **2.06×** in fp8. So the sustained ratios, **about 1.9–2.1×, are a rough matmul-only guide** for this upgrade: in the bf16 [worked example below](#worked-example-meta-llamallama-31-8b-training-step-fa3-vs-fa4), a right-sized 8Ki step reaches only ~1.7×, while steps of 128Ki and longer, where attention dominates, reach ~2.0×.
 
 ## Decision framework, part 1 — do you need a new dtype?
 
@@ -51,7 +51,7 @@ Treat "does my stack support this feature?" as a hard gate on any feature-motiva
 
 Everything else a new GPU brings — more memory, more bandwidth, faster interconnect, more raw FLOPS — is a *bigger quantity of what you already have*, not a brand-new capability, so it doesn't settle the decision by itself; it comes down to measurement. That's [part 2](#decision-framework-part-2--is-it-worth-it-on-performance).
 
-[^unlocks]: Dtype peak TFLOPS (theoretical), H200 → B200: bf16 989→2250, fp8 1979→4500, plus formats Hopper can't execute at all — fp6 →4500, fp4 →9000, nvfp4 →10000. FP4 roughly doubles fp8 throughput and halves the memory/bandwidth of the quantized tensors. What makes 4-bit actually *usable* is Blackwell's **2nd-gen Transformer Engine with microscaling**: FP4 has only ~16 representable values, so one scale factor per tensor can't span its dynamic range (small values flush to zero, large ones saturate). Microscaling (MX / NVFP4) instead uses a separate scale per small block (e.g. per 16–32 values), applied by the tensor cores in hardware at no throughput cost — so you keep accuracy near fp8/bf16 at FP4's ~2× speed and half memory, which naive per-tensor FP4 can't. (Hopper's 1st-gen TE did this for fp8 via per-tensor scales; Blackwell's 2nd-gen extends it to block-scaled fp4/fp6.)
+[^unlocks]: Dtype peak TFLOPS (theoretical), H200 → B200: bf16 989→2250, fp8 1979→4500, plus formats Hopper can't execute at all — fp6 →4500, mxfp4 and nvfp4 →9000. FP4 roughly doubles fp8 throughput and halves the memory/bandwidth of the quantized tensors. What makes 4-bit actually *usable* is Blackwell's **2nd-gen Transformer Engine with microscaling**: FP4 has only ~16 representable values, so one scale factor per tensor can't span its dynamic range (small values flush to zero, large ones saturate). Microscaling (MX / NVFP4) instead uses a separate scale per small block (e.g. per 16–32 values), applied by the tensor cores in hardware at no throughput cost — so you keep accuracy near fp8/bf16 at FP4's ~2× speed and half memory, which naive per-tensor FP4 can't. (Hopper's 1st-gen TE did this for fp8 via per-tensor scales; Blackwell's 2nd-gen extends it to block-scaled fp4/fp6.)
 
 ## Decision framework, part 2 — is it worth it on performance?
 
@@ -61,7 +61,7 @@ If you don't need the new functionalities covered by [part 1](#decision-framewor
 2. **Find your workload's attention-vs-dense split, and how it scales with your real config.** New GPU generations usually improve attention (FlashAttention kernels) faster than dense GEMM maturity (cuBLAS/cuDNN need time to catch up on a new architecture). If your workload is attention-heavy (long context), you'll see a bigger win than a short-context/dense-bound workload — and that split isn't fixed, it grows with sequence length. Measure it, don't assume it.[^linear-attn]
 3. **Weigh the new GPU's quantitative hardware advantages for *your* workload — memory, bandwidth, interconnect.** These are lifts, not new capabilities, so their value is workload-specific and must be measured:
    - **More memory** (e.g. 180 vs 141GiB) is the borderline one. It can let a config fit that OOMs on the old GPU and lets you shed throughput-costing crutches (CPU offload, a high ZeRO stage, activation checkpointing) — so the *effective* speedup can even exceed the raw FLOPS ratio once you re-tune. But "doesn't fit" is rarely a hard wall: you can almost always fit on the older GPU with more parallelism (more GPUs + [ZeRO/TP/CP/SP/PP/EP](../../training/model-parallelism/README.md)), so it's usually a *cost/efficiency* trade-off, tipping to "just upgrade" only when the extra GPUs/parallelism to fit would cost or slow you more than the newer hardware. (In the extreme — when no amount of parallelism you can afford fits it — memory does become a hard capability gap, like a new dtype.)
-   - **More HBM bandwidth** (8.0 vs 4.8TBps, ~1.67×) sets the ceiling for bandwidth-bound work (norms, elementwise, optimizer, KV traffic) and decode-bound inference latency; payoff depends on how bandwidth-bound your workload actually is.
+   - **More HBM bandwidth** (7.7 vs 4.8TBps, ~1.60×) sets the ceiling for bandwidth-bound work (norms, elementwise, optimizer, KV traffic) and the floor for bandwidth-bound decode latency; payoff depends on how bandwidth-bound your workload actually is.
    - **Faster interconnect** (newer NVLink/NVSwitch/NVLink-C2C) raises the ZeRO/TP/CP/SP/PP/EP comms, various host memory offloading strategies and multi-node-scaling ceiling; payoff depends on how comms-bound you are.
 4. **Compute \$/token (or \$/step), not just TFLOPS/step.** A 2× speedup at 2× the price is break-even on cost, with the tie broken by (a) wall-clock time and (b) memory headroom.
 5. **Watch out for real-world caveats that inflate or deflate the lab number** — packed vs unpacked sequences, beta-quality kernels, software-stack mismatches. See the [Caveats below](#caveats) for concrete examples.
@@ -80,20 +80,20 @@ Same config on both GPUs (ZeRO-3 + activation checkpointing + CPU-offload + Lige
 
 | seqlen | full attn<br>share of step | H200<br>TFLOPS | H200<br>MFU | B200<br>TFLOPS | B200<br>MFU |   speedup |
 | -----: | -------------------------: | -------------: | ----------: | -------------: | ----------: | --------: |
-|     8K |                       ~13% |            141 |         14% |            167 |          7% | **1.19×** |
-|    32K |                       ~36% |            324 |         33% |            524 |         23% | **1.62×** |
-|    64K |                       ~53% |            391 |         40% |            719 |         32% | **1.84×** |
-|   128K |                       ~70% |            420 |         42% |            836 |         37% | **1.99×** |
-|   192K |                       ~77% |            422 |         43% |            852 |         38% | **2.02×** |
-|   256K |                       ~82% |            419 |         42% |            852 |         38% | **2.03×** |
+|    8Ki |                       ~13% |            141 |         14% |            167 |          7% | **1.19×** |
+|   32Ki |                       ~36% |            324 |         33% |            524 |         23% | **1.62×** |
+|   64Ki |                       ~53% |            391 |         40% |            719 |         32% | **1.84×** |
+|  128Ki |                       ~70% |            420 |         42% |            836 |         37% | **1.99×** |
+|  192Ki |                       ~77% |            422 |         43% |            852 |         38% | **2.02×** |
+|  256Ki |                       ~82% |            419 |         42% |            852 |         38% | **2.03×** |
 
 ![performance, speedup, and attention share vs sequence length](results_plot.png)
 
-**Why speedup scales with seqlen (the attention-vs-dense split, in action):** causal attention costs `6·s²·d·h·L` per step (O(s²)); the dense path costs `6·N·tok` (O(s)). Longer sequences push attention's share of the step up, and attention is exactly where FA4/Blackwell's advantage concentrates — while the dense path (bandwidth-bound at this size + "young" sm_100 cuBLAS) that scales only ~1.7× shrinks to a rounding error. The identity `speedup ≈ 2.28 × MFU_ratio` holds throughout — the residual gap to 2.28× is FA4-beta overhead not yet reaching the full hardware ratio even on pure attention.
+**Why speedup scales with seqlen (the attention-vs-dense split, in action):** causal attention costs `6·s²·d·h·L` per step (O(s²)); the dense path costs `6·N·tok` (O(s)). Longer sequences push attention's share of the model FLOPs up, and attention is exactly where FA4/Blackwell's advantage concentrates — while the dense path shrinks to ~18% of them at 256Ki. The identity `speedup ≈ 2.28 × MFU_ratio` holds throughout — the residual gap to 2.28× is FA4-beta overhead not yet reaching the full hardware ratio even on pure attention.
 
 **FLOP-counting convention:** the TFLOPS/MFU figures are *model* FLOPs ([MFU](../../training/performance/README.md#mfu-vs-hfu)) with attention counted **causally** (`6·s²·…`, the lower triangle FlashAttention actually computes — the non-causal `12·s²` would double-count attention and inflate MFU at long context). Activation-checkpoint recompute is *excluded* — counting it would be HFU (~1.3× higher). Both conventions cancel in the B200/H200 speedup ratio, so only the absolute MFU/TFLOPS depend on this choice, not the headline speedups.
 
-**8k caveat:** this heavy config (ZeRO-3 + activation checkpointing + CPU-offload) exists to reach 256k, so at 8k it's pure overhead with no compute to hide behind → single-digit B200 MFU and only 1.19×. A right-sized 8k run (ZeRO-2, no activation checkpointing/offload) hits ~1.69× at much higher MFU — see ["where the dense-path deficit comes from" below](#where-the-dense-path-deficit-comes-from-why-not-the-full-228). **Lesson: don't benchmark a long-context config at short context and call it representative.**
+**8Ki caveat:** this heavy config (ZeRO-3 + activation checkpointing + CPU-offload) exists to reach 256Ki, so at 8Ki it's pure overhead with no compute to hide behind → single-digit B200 MFU and only 1.19×. A right-sized 8Ki run (ZeRO-2, no activation checkpointing/offload) hits ~1.69× at much higher MFU — see ["where the dense-path deficit comes from" below](#where-the-dense-path-deficit-comes-from-why-not-the-full-228). **Lesson: don't benchmark a long-context config at short context and call it representative.**
 
 ### Does the bigger GPU unlock configs the old one can't run?
 
@@ -101,57 +101,57 @@ Config: ZeRO-3, Liger-Kernel, activation checkpointing on, CPU AdamW offload on,
 
 Peak memory (`max_memory_reserved`, worst rank) is **identical on H200 and B200 at a given seqlen** — it's set by the model + ZeRO-3 sharding + activations, not the GPU architecture — so a seqlen that fits one fits the other, up to each GPU's own ceiling:
 
-|   seqlen | H200 peak (GiB) | B200 peak (GiB) | H200 TFLOPS | B200 TFLOPS |
-| -------: | --------------: | --------------: | ----------: | ----------: |
-|       8K |            16.3 |            16.3 |         141 |         167 |
-|      32K |            25.8 |            25.9 |         324 |         524 |
-|      64K |            37.5 |            37.6 |         391 |         719 |
-|     128K |            66.5 |            66.7 |         420 |         836 |
-|     192K |            95.7 |            95.7 |         422 |         852 |
-| **256K** |       **124.5** |       **124.6** |     **419** |     **852** |
+|    seqlen | H200 peak (GiB) | B200 peak (GiB) | H200 TFLOPS | B200 TFLOPS |
+| --------: | --------------: | --------------: | ----------: | ----------: |
+|       8Ki |            16.3 |            16.3 |         141 |         167 |
+|      32Ki |            25.8 |            25.9 |         324 |         524 |
+|      64Ki |            37.5 |            37.6 |         391 |         719 |
+|     128Ki |            66.5 |            66.7 |         420 |         836 |
+|     192Ki |            95.7 |            95.7 |         422 |         852 |
+| **256Ki** |       **124.5** |       **124.6** |     **419** |     **852** |
 
-Max on H200's ~130GiB usable budget is **256k tokens at ~125GiB**, confirmed on both boxes (peaks match within ~0.2GiB). B200's larger HBM (180 vs 141GiB) could push past ~350k tokens — sequences H200 **cannot fit at any price** — and that's exactly the regime where B200's speedup is largest. This is the "more memory" advantage from [part 2](#decision-framework-part-2--is-it-worth-it-on-performance) in its extreme form: past 256k the comparison isn't "B200 is faster", it's "H200 can't do this job".
+Max on H200's ~130GiB usable budget is **256Ki tokens at ~125GiB**, confirmed on both boxes (peaks match within ~0.2GiB). B200's larger HBM (180 vs 141GiB) could push past ~350k tokens — sequences H200 **cannot fit at any price** — and that's exactly the regime where B200's speedup is largest. This is the "more memory" advantage from [part 2](#decision-framework-part-2--is-it-worth-it-on-performance) in its extreme form: past 256Ki the comparison isn't "B200 is faster", it's "H200 can't do this job".
 
 ### Caveats
 
 1. unpacked vs packed sequences
 
-   Every run above feeds **one dense sequence** → genuine full O(s²) attention, which is what drives attention to ~82% of FLOPs at 256K (the ["full attn share of step" column](#results-speedup-grows-with-sequence-length) of the speedup table) and the ≥2× speedup. Real training often **packs** short samples with a document mask, making attention cost `Σ lenᵢ²` instead of `(Σ lenᵢ)²`. For example, packing samples of ~8k tokens each into a 256k sequence → attention runs only *within* each sample, so its FLOPs drop ~32× (total attention work falls from `256k²` to `Σ lenᵢ² = 256k·8k`, a factor of `256k ÷ 8k = 32`; the drop factor = packed seqlen ÷ *average sample length*, set by how **short** each sample is, not by how **many** you pack). That puts attention back at the ~13% share of a genuine 8k sequence (the [8K row above](#results-speedup-grows-with-sequence-length)), so the speedup reverts to the dense-bound regime we measured directly there — **~1.7×** (see ["where the dense-path deficit comes from" below](#where-the-dense-path-deficit-comes-from-why-not-the-full-228)), not the ~2× of true long context. The ≥2× result is specific to genuinely long *individual* documents — check which regime your workload is actually in before assuming the headline number transfers.
+   Every run above feeds **one dense sequence**, so each token attends to itself and every token before it, and attention's work grows with the square of the sequence length. That is what drives attention to ~82% of FLOPs at 256Ki (the ["full attn share of step" column](#results-speedup-grows-with-sequence-length) of the speedup table) and the 2x+ speedup. Real training often **packs** short samples into one sequence with a document mask, and then each token attends only to the tokens of its own sample, so attention's work grows with the square of each sample's length, added up over the samples, not with the square of the whole sequence. For example, packing 32 samples of 8Ki tokens each into a 256Ki sequence cuts attention's work about 32 times, the packed length divided by the sample length: it's set by how **short** each sample is, not by how **many** you pack. That puts attention back near the ~13% share of a genuine 8Ki sequence (the [8Ki row above](#results-speedup-grows-with-sequence-length)), so expect a speedup closer to the **~1.7×** measured on unpacked 8Ki sequences (see ["where the dense-path deficit comes from" below](#where-the-dense-path-deficit-comes-from-why-not-the-full-228)) than to the ~2× of true long context; packed runs weren't measured. The 2x+ result is specific to genuinely long *individual* documents — check which regime your workload is actually in before assuming the headline number transfers.
 
 2. compare on an identical software stack
 
-   When I was writing this guide I originally didn't pay attention and compared H200 on torch **2.10.0/cu129** against B200 on torch **2.13.0/cu130** and got very different results, massively benefitting B200. Suspecting the CUDA version, I reran the sweep on H200 alone across torch 2.10.0–2.13.0 on both cu129 and cu130 — and CUDA turned out to barely matter. The real driver is **PyTorch itself**: 2.12.0 and higher is significantly faster than 2.11.0 and earlier, independent of CUDA version. At 8k, same GPU/model/config, sweeping torch and CUDA independently:
+   When I was writing this guide I originally didn't pay attention and compared H200 on torch **2.10.0/cu129** against B200 on torch **2.13.0/cu130** and got very different results, massively benefitting B200. Suspecting the CUDA version, I reran the sweep on H200 alone across torch 2.10.0–2.13.0 on both cu129 and cu130 — and CUDA turned out to barely matter. The real driver is **PyTorch itself**: 2.12.0 and higher is significantly faster than 2.11.0 and earlier, independent of CUDA version. At 8Ki, same GPU/model/config, sweeping torch and CUDA independently:
 
-   | H200 @ 8k, TFLOPS/GPU | torch 2.10.0 | 2.11.0 | 2.12.0 | 2.13.0    |
-   | --------------------- | ------------ | ------ | ------ | --------- |
-   | **cu129**             | 113.8        | –      | –      | 140.4     |
-   | **cu130**             | 117.8        | 120.5  | 140.1  | **140.2** |
+   | H200 @ 8Ki, TFLOPS/GPU | torch 2.10.0 | 2.11.0 | 2.12.0 | 2.13.0    |
+   | ---------------------- | ------------ | ------ | ------ | --------- |
+   | **cu129**              | 113.8        | –      | –      | 140.4     |
+   | **cu130**              | 117.8        | 120.5  | 140.1  | **140.2** |
 
-   Full-range torch 2.10.0 → 2.13.0 on the H200 is **+19% at fixed cu130** (117.8 → 140.2TFLOPS), and almost all of that gain lands in one place — the torch 2.11.0 → 2.12.0 jump alone is **+16%** (120.5 → 140.1). CUDA, meanwhile, contributes at most ~3.5% (113.8 → 117.8 at torch 2.10.0) and essentially nothing by torch 2.13.0 (140.4 vs 140.2). So the original 2.10.0/cu129 → 2.13.0/cu130 comparison that kicked off this investigation (113.8 → 140.4, **+23.4%**) was almost entirely a **PyTorch-version artifact, not hardware, and not even CUDA**. All results in this doc use the identical stack (torch 2.13.0/cu130, deepspeed 0.19.2) on both boxes. **If you skip this check, you will systematically overstate whichever GPU happens to be benchmarked on the newer PyTorch version.**
+   Full-range torch 2.10.0 → 2.13.0 on the H200 is **+19% at fixed cu130** (~118 → ~140TFLOPS), and almost all of that gain lands in one place — the torch 2.11.0 → 2.12.0 jump alone is **+16%** (~121 → ~140). CUDA, meanwhile, contributes at most ~3.5% (~114 → ~118 at torch 2.10.0) and essentially nothing by torch 2.13.0 (~140 either way). So the original 2.10.0/cu129 → 2.13.0/cu130 comparison that kicked off this investigation (~114 → ~140, **+23.2%**) was almost entirely a **PyTorch-version artifact, not hardware, and not even CUDA**. All the H200 → B200 training results in this doc use torch 2.13.0/cu130 and DeepSpeed 0.19.2 on both boxes. **If you skip this check, you will systematically overstate whichever GPU happens to be benchmarked on the newer PyTorch version.**
 
 ### Is B200 worth ~2× the H200 cost?
 
-For simplicity let's assume the cost difference is 2×, which is usually the case when a new GPU family just starts to come out. Blackwell had been out since mid-2026, so the actual cost difference is already less than 2×.
+For simplicity let's assume the cost difference is 2×, which is usually the case when a new GPU family just starts to come out. Blackwell had been out since early 2025, so the actual cost difference is already less than 2×.
 
 In your actual calculations use your quoted price, not the information found online.
 
 So let's do the math with the 2× price difference assumption:
 
-- **Long unpacked context (128k–256k):** ~2.0× throughput for ~2× cost → break-even on \$/token, then a net win from (1) **half the wall-clock time** and (2) **more memory** unlocking context (≥256k) H200 can't hold at all — and that's exactly where B200's speedup peaks, so the two compound.
-- **Short / packed-short (dense-bound):** ~1.7× for 2× cost → **loses** on \$/token today. At this batch size the dense path is bandwidth-bound, not compute-bound (see ["where the dense-path deficit comes from" below](#where-the-dense-path-deficit-comes-from-why-not-the-full-228)), so don't expect cuBLAS sm_100 maturity alone to close the gap to 2.28× — it converges toward the **~1.67× HBM-bandwidth ceiling** instead. Reaching closer to 2.28× here would need a bigger batch/larger GEMMs to make the dense path compute-bound again.
+- **Long unpacked context (128Ki–256Ki):** ~2.0× throughput for ~2× cost → break-even on \$/token, then a net win from (1) **half the wall-clock time** and (2) **more memory** unlocking context (256Ki+) H200 can't hold at all — and that's exactly where B200's speedup peaks, so the two compound.
+- **Short / packed-short (dense-bound):** ~1.7× for 2× cost → **loses** on \$/token today. At this batch size the dense path holds the step back (see ["where the dense-path deficit comes from" below](#where-the-dense-path-deficit-comes-from-why-not-the-full-228)): it sped up only 1.67×, a little above the **1.60× HBM-bandwidth ratio** and far below the 2.28× compute ratio, and the measurements don't show which resource limits it. A bigger batch/larger GEMMs may bring it closer to 2.28×.
 
 **Beyond \$/token — the time dimension.** Cost-per-performance alone can be the wrong metric, because it treats a slow-but-cheap and a fast-but-pricey option as equivalent when they cost the same per token — ignoring *wall-clock time to result*.
    - For training, a run that takes 2× longer can mean losing a first-to-market race, which no \$/token saving compensates for.
    - For inference, 2× slower performance directly degrades user experience — higher TTFT (time to first token) and TPOT (time per output token) — which can cost you users regardless of how favorable the per-token math looks.
    - In principle you can buy back the speed on the cheaper GPU by throwing ~2× as many of them at the problem, but that usually means *more* cross-GPU (and often cross-node) communication, which adds overhead and can eat into — or even exceed — the speedup you were trying to recover, especially for comms-bound workloads. So weigh the raw speed advantage as its own axis, not just as a term inside the \$/token ratio.
 
-**Verdict for this example:** yes, upgrade for genuinely long-context training; hold off for short/packed workloads, since the dense path there is bandwidth-bound rather than compute-bound (see ["where the dense-path deficit comes from" below](#where-the-dense-path-deficit-comes-from-why-not-the-full-228)) and won't reach the full 2.28× hardware ratio at this batch size.
+**Verdict for this example:** yes, upgrade for genuinely long-context training; hold off for short/packed workloads, since the dense path there holds the step back (see ["where the dense-path deficit comes from" below](#where-the-dense-path-deficit-comes-from-why-not-the-full-228)) and won't reach the full 2.28× hardware ratio at this batch size.
 
 ### Where the dense-path deficit comes from (why not the full 2.28×?)
 
-Deep-dive on the 8k step (ZeRO-2, no activation checkpointing, right-sized for short context) explaining *why* the dense path caps the speedup below the hardware ratio. All three buckets below share **one clock** — the measured wall-clock step time, split by each bucket's share of compute-stream kernel time (attention = FlashAttention kernels; NCCL gradient comms overlap the backward pass and are hidden inside the wall clock) — so the buckets reconcile with the total by construction. Reproduce with [`bench_decompose.py`](bench_decompose.py).
+Deep-dive on the 8Ki step (ZeRO-2, no activation checkpointing, right-sized for short context) explaining *why* the dense path caps the speedup below the hardware ratio. All three buckets below share **one clock** — the measured wall-clock step time, split by each bucket's share of compute-stream kernel time (attention = FlashAttention kernels; NCCL gradient comms overlap the backward pass and are hidden inside the wall clock) — so the buckets reconcile with the total by construction. Reproduce with [`bench_decompose.py`](bench_decompose.py).
 
-**Step decomposition @ 8k** (attention is ~13% of the FLOPs and ~12% of the step time; the dense path is the rest):
+**Step decomposition @ 8Ki** (attention is ~13% of the FLOPs and ~12% of the step time; the dense path is the rest):
 
 | bucket          | H200<br>TFLOPS | H200<br>MFU | B200<br>TFLOPS | B200<br>MFU |     ratio |
 | --------------- | -------------: | ----------: | -------------: | ----------: | --------: |
@@ -160,27 +160,45 @@ Deep-dive on the 8k step (ZeRO-2, no activation checkpointing, right-sized for s
 | **total**       |            461 |         47% |            778 |         35% | **1.69×** |
 
 Two things stand out:
-- **Attention (FA4 vs FA3) scales 1.87×**, measured *in-step*, matching the isolated micro-benchmark ([`bench_flash_attn.py`](bench_flash_attn.py), FA4 vs FA3, 8B attn shape, causal: fwd+bwd **1.88× @ 8k → 1.95× @ 32k**). Attention is close to the 2.28× ceiling and is *not* the bottleneck.
-- **The ceiling is the dense "everything else" bucket at 1.67×** — essentially exactly the **HBM-bandwidth ratio** (8 vs 4.8TBps = 1.67×). At mbs=1 × 8k the per-GPU GEMMs are small and the dense path is bandwidth-/overhead-bound (norm/RoPE/SwiGLU/CE elementwise + NCCL comms + skinny GEMMs), so Blackwell's 2.28× *compute* advantage sits mostly idle and the bucket tracks memory bandwidth instead. That drags the blended total down to **1.69×**.
+- **Attention (FA4 vs FA3) scales 1.87×**, measured *in-step*, matching the isolated micro-benchmark ([`bench_flash_attn.py`](bench_flash_attn.py), FA4 vs FA3, 8B attn shape, causal: fwd+bwd **1.88× @ 8Ki → 1.95× @ 32Ki**). Attention is close to the 2.28× ceiling and is *not* the bottleneck.
+- **The dense "everything else" bucket holds the total back at 1.67×** — a little above the **HBM-bandwidth ratio** (7.7 vs 4.8TBps = 1.60×; 1.57× in a [measured copy](../../compute/accelerator/README.md#measuring-achievable-memory-bandwidth)) and far below the 2.28× compute ratio. At mbs=1 × 8Ki the bucket mixes GEMMs with norm/RoPE/SwiGLU/CE elementwise work, and Blackwell's 2.28× *compute* advantage doesn't carry over to it. That drags the blended total down to **1.69×**.
 
-**Liger-Kernel** (fused RMSNorm/RoPE/SwiGLU/CE) is a **memory win, not a speed win at 8k**: it cuts peak memory ~20% (**99 → 80GiB**, identical on both GPUs) while leaving step time within noise (≤1.5% on either box) and the blend essentially unchanged (~1.66×). Fusing the bandwidth-bound elementwise ops doesn't lift throughput here because the dense path is already limited by GEMM size and comms, not by those ops — consistent with the bucket tracking HBM bandwidth. cuBLAS sm_100 is "younger" than Hopper's cuBLAS and FA4 was in beta when these numbers were taken and has since shipped as the `flash-attn-4` package, so this dense-path deficit should shrink over time — re-run this benchmark periodically rather than treating today's number as permanent.
+**Liger-Kernel** (fused RMSNorm/RoPE/SwiGLU/CE) is a **memory win, not a speed win at 8Ki**: it cuts peak memory ~20% (**99 → 80GiB**, identical on both GPUs) while leaving step time within noise (up to 1.5% on either box) and the blend essentially unchanged (~1.66×). Fusing the bandwidth-bound elementwise ops doesn't lift throughput here, so at 8Ki those ops don't explain the dense bucket's lower gain. cuBLAS sm_100 is "younger" than Hopper's cuBLAS and FA4 was in beta when these numbers were taken and has since shipped as the `flash-attn-4` package, so this dense-path deficit should shrink over time — re-run this benchmark periodically rather than treating today's number as permanent.
+
+**At 32Ki and 64Ki tokens with activation checkpointing** (`SEQ_LEN=32768` or `65536`, `GRAD_CHECKPOINT=1`, ZeRO-2 as above), here is the same decomposition, with Liger-Kernel off and on:
+
+| tokens | Liger-Kernel | bucket          | H200<br>TFLOPS | H200<br>MFU | B200<br>TFLOPS | B200<br>MFU |     ratio |
+| -----: | :----------- | :-------------- | -------------: | ----------: | -------------: | ----------: | --------: |
+|   32Ki | off          | attention (FA)  |            393 |         40% |            841 |         37% |     2.14× |
+|   32Ki | off          | everything else |            411 |         42% |            709 |         31% |     1.72× |
+|   32Ki | off          | **total**       |            404 |         41% |            752 |         33% | **1.86×** |
+|   32Ki | on           | attention (FA)  |            384 |         39% |            790 |         35% |     2.06× |
+|   32Ki | on           | everything else |            497 |         50% |            961 |         43% |     1.93× |
+|   32Ki | on           | **total**       |            449 |         45% |            891 |         40% | **1.98×** |
+|   64Ki | on           | attention (FA)  |            410 |         41% |            806 |         36% |     1.96× |
+|   64Ki | on           | everything else |            504 |         51% |           1048 |         47% |     2.08× |
+|   64Ki | on           | **total**       |            449 |         45% |            903 |         40% | **2.01×** |
+
+At these lengths both buckets come closer to the 2.28× hardware ratio than at 8Ki:
+- **Attention scales 1.96-2.14×**, against 1.87× at 8Ki, in line with the isolated micro-benchmark's 1.95× at 32Ki.
+- **Without Liger-Kernel the dense bucket stays at 1.72×**, a little above the 1.60× HBM-bandwidth ratio, like the 1.67× at 8Ki. **With Liger-Kernel it reaches 1.93× at 32Ki and 2.08× at 64Ki**: with RMSNorm, RoPE, SwiGLU and the cross-entropy fused, less of the bucket is bandwidth-bound elementwise work, and its MFU on B200 rises from 31% to 43-47%.
+- **Liger-Kernel is a speed win too at these lengths**: at 32Ki it cuts the step time 10% on H200 (5741 → 5167ms) and 16% on B200 (3086 → 2605ms), and cuts peak memory from 102.4 to 64.6GiB on both. At 64Ki without it H200 runs out of memory on the fp32 logits (65536 × 128256 × 4 bytes = 31.3GiB), while B200 fits in 172.9GiB.
 
 ### Environment used for these experiments
 
-|                                      | B200                         | H200               |
-| ------------------------------------ | ---------------------------- | ------------------ |
-| GPU                                  | NVIDIA B200                  | NVIDIA H200        |
-| attention                            | flash-attn-4 4.0.0b22 (beta) | flash-attn-3 3.0.0 |
-| PyTorch / CUDA                       | 2.13.0 / cu130               | 2.13.0 / cu130     |
-| deepspeed                            | 0.19.2                       | 0.19.2             |
-| python / transformers / Liger-Kernel | 3.12.12 / 5.14.1 / 0.8.0     | (same)             |
+|                                        | B200                  | H200               |
+| -------------------------------------- | --------------------- | ------------------ |
+| attention                              | flash-attn-4 4.0.0b22 | flash-attn-3 3.0.0 |
+| attention, 32Ki and 64Ki decomposition | flash-attn-4 4.0.0b42 | flash-attn-3 3.0.1 |
+
+Both: PyTorch 2.13.0 with CUDA 13.0 (the `cu130` wheels), DeepSpeed 0.19.2, Python 3.12.12, transformers 5.14.1 and Liger-Kernel 0.8.0.
 
 ## Software support: the cost of switching too early
 
 New silicon almost always ships ahead of the software stack that can fully exploit it. "The GPU is available" and "the GPU is *usable* for your workload at its rated performance" can be many months apart — and the gap can be per-model-architecture, not just per-GPU. Two concrete forms this takes, both visible directly in this benchmark:
 
 1. **The optimized kernel itself may still be beta.** B200's attention path here is `flash-attn-4 4.0.0b22` — a beta release, not GA. Beta kernels can have correctness bugs, missing features, and breaking API changes before their 1.0; pin the exact version, re-test on every bump, and check the project's issue tracker rather than assuming "it's on PyPI" means production-ready.
-2. **The rest of the stack may lag even where the headline kernel is fine.** Isolated attention (FA4 vs FA3) already scales at ~1.9× here, close to the 2.28× hardware ratio (see ["where the dense-path deficit comes from" above](#where-the-dense-path-deficit-comes-from-why-not-the-full-228)) — but the *dense* path only reaches ~1.7× (it tracks the HBM-bandwidth ratio, being bandwidth-/overhead-bound at this size, and Blackwell's cuBLAS on the new `sm_100` architecture is "younger" than Hopper's, which has had years to mature). Net effect: you can be running the best available attention kernel and still see a fraction of the theoretical speedup, because a less glamorous part of the stack — the one nobody puts on a slide — hasn't caught up yet.
+2. **The rest of the stack may lag even where the headline kernel is fine.** Isolated attention (FA4 vs FA3) already scales at ~1.9× here, close to the 2.28× hardware ratio (see ["where the dense-path deficit comes from" above](#where-the-dense-path-deficit-comes-from-why-not-the-full-228)) — but the *dense* path only reaches ~1.7× (1.67× against attention's 1.87× in the same 8Ki step, and Blackwell's cuBLAS on the new `sm_100` architecture is "younger" than Hopper's, which has had years to mature). Net effect: you can be running the best available attention kernel and still see a fraction of the theoretical speedup, because a less glamorous part of the stack — the one nobody puts on a slide — hasn't caught up yet.
 
 **Practical checklist before committing budget to a new architecture:**
 
@@ -215,24 +233,48 @@ If you use [FSDP](../../training/model-parallelism/README.md) for scaling — it
 
 Everything above compared two *generations* (Hopper → Blackwell). A within-generation refresh — e.g. B200 → **B300** ("Blackwell Ultra") — is a different, usually smaller, decision. The same two-part decision framework applies — [part 1 (do you need a new dtype?)](#decision-framework-part-1--do-you-need-a-new-dtype) and [part 2 (is it worth it on performance?)](#decision-framework-part-2--is-it-worth-it-on-performance) — but the answers shift in predictable ways.
 
-| spec                             |     B200 SXM |      B300 SXM |     ratio |
-| -------------------------------- | -----------: | ------------: | --------: |
-| bf16 / fp8 TFLOPS (theoretical)  |  2250 / 4500 |   2250 / 4500 |      1.0× |
-| fp4 / nvfp4 TFLOPS (theoretical) | 9000 / 10000 | 12600 / 15000 | ~1.4–1.5× |
-| bf16 MAMF (achievable)           |         1745 |          1769 |    ~1.01× |
-| HBM (usable)                     |      ~180GiB |       ~288GiB |  **1.6×** |
-| HBM bandwidth                    |      8.0TBps |       8.0TBps |      1.0× |
-| TDP                              |        1000W |         1300W |      1.3× |
+The first table below compares `matmul` throughput per dtype in TFLOPS: the theoretical peak and the measured MAMF and [MSMF](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-flops) (mxfp4 and nvfp4 are the two block-scaled FP4 formats[^unlocks]). The second compares memory and power. Each measured figure is the median of the 8 GPUs of one node, each GPU measured while the other seven ran a matmul, at a power limit of 1000W on the B200 and 1100W on the B300.
+
+| dtype | B200<br>Theoretical | B300<br>Theoretical | B300/<br>B200 | B200<br>MAMF | B300<br>MAMF | B300/<br>B200 | B200<br>MSMF | B300<br>MSMF | B300/<br>B200 |
+| :---- | ------------------: | ------------------: | ------------: | -----------: | -----------: | ------------: | -----------: | -----------: | ------------: |
+| bf16  |                2250 |                2250 |          1.0× |         1737 |         1955 |        ~1.13× |         1439 |         1522 |        ~1.06× |
+| fp8   |                4500 |                4500 |          1.0× |         3350 |         3755 |        ~1.12× |         2788 |         2976 |        ~1.07× |
+| mxfp4 |                9000 |               13500 |          1.5× |         6183 |         6710 |        ~1.09× |         5222 |         5731 |        ~1.10× |
+| nvfp4 |                9000 |               13500 |          1.5× |         6746 |         9083 |        ~1.35× |         5627 |         7428 |        ~1.32× |
+
+The measured figures in this table used torch 2.14.0+cu130, except B300's nvfp4, which used 2.14.1+cu132 to reach B300's faster `sm_103a` FP4 path; so the nvfp4 ratios mix software stacks.
+
+| Spec                  |    B200 |    B300 | B300/<br>B200 |
+| --------------------- | ------: | ------: | ------------: |
+| HBM capacity (usable) | ~180GiB | ~270GiB |      **1.5×** |
+| HBM bandwidth         | 7.7TBps | 7.7TBps |          1.0× |
+| Power limit           |   1000W |   1100W |          1.1× |
 
 What this means for the should-you-upgrade framework:
 
-- **[Part 1](#decision-framework-part-1--do-you-need-a-new-dtype) (do you need a new dtype?) rarely fires.** B300 introduces no dtype B200 lacks. The one thing that *can* act like a part-1 gap is **memory**: 288 vs 180GiB (1.6×) is a big jump, so a model/config that can't be made to fit a B200 node even with parallelism may fit a B300 node outright.
-- **[Part 2](#decision-framework-part-2--is-it-worth-it-on-performance) (is it worth it on performance?): the only real compute uplift is fp4 (~1.4–1.5×)** — bf16/fp8 are unchanged, so B300 mainly pays off for low-precision inference/training and for the extra memory.
-- **Software-maturity risk is low.** Same architecture family (`sm_100`), same FA4/kernel stack — none of the "switching too early" cost from the cross-generation case.
+**[Do you need a new dtype?](#decision-framework-part-1--do-you-need-a-new-dtype) No.**
+
+- B300 introduces no dtype B200 lacks.
+- B300's native FP64 throughput falls from B200's 37 to about 1.25TFLOPS per GPU (296 and 10TFLOPS for eight, on [NVIDIA's HGX page](https://www.nvidia.com/en-us/data-center/hgx/)), so it is a downgrade for double-precision work; NVIDIA's [HPL benchmark](https://docs.nvidia.com/nvidia-hpc-benchmarks/HPL_benchmark.html#nvidia-hpl-benchmark-with-fp64-emulation) offers opt-in FP64 emulation (the Ozaki-II scheme) on both GPUs.
+
+**[Is it worth it on performance?](#decision-framework-part-2--is-it-worth-it-on-performance) It depends on your workload: modest bf16/fp8 gains, larger gains in some fp4 formats, and 1.5× the memory.**
+
+- The bf16/fp8 peaks are unchanged, though the measured MAMF and MSMF are 13% and 6% higher in bf16 and 12% and 7% in fp8, the B200 and the B300 each at the shapes its own node's search found.
+- At the shapes profiled, nearly all of the bf16/fp8 gain is clock: on one GPU of each, with its siblings idle, at the eight bf16 and fp8 MAMF and MSMF shapes of both GPUs, cuBLAS picked the same kernel configuration on both, and the work per clock cycle matched within 3% while the B300 ran at a higher clock.
+- In the last 30 seconds of each profile (the sustained, MSMF-like window), the B300's clock, counted by Nsight Systems inside the matmul kernel, was 4–6% higher. Its 100W higher power limit is consistent with most of that: at two bf16 shapes, a B200's sustained clock gained less with each 100W from 800W to 1000W, and extending that trend to 1100W lands within a few percent of the B300's clock; no B200 was run at 1100W.
+- In the fastest half-second of each profile (the burst, MAMF-like window), the B300 clocked 6–16% higher, and 13–16% at six of the eight shapes. At the two bf16 shapes swept, that is more than the extrapolated 1100W B200 clock; B300's higher device-reported maximum SM clock (2032 against 1965 MHz) or a better voltage-frequency curve could account for the rest, and these runs can't tell the two apart.
+- The clock `nvidia-smi` reports hides the B300's sustained clock gain: in separate runs at two bf16 shapes, against the clock Nsight Systems counted over the last quarter of the matmul calls, it read 11–12% high on the B200 and within 2% on the B300 (see *Why MSMF is well below Theory* under the [MAMF table](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-matmul-flops-comparison-table)).
+- In fp4, B300's theoretical peak is 1.5× B200's, but the measured MSMF is 1.32× in nvfp4 (mixed software stacks, see the note under the first table) and 1.10× in mxfp4.
+- **Memory** is the other uplift: ~270 vs ~180GiB (1.5×) is a big jump, so a model/config that can't be made to fit a B200 node even with parallelism may fit a B300 node outright.
+
+**Software-maturity risk looks low for bf16/fp8.**
+
+- B300 is the same architecture family (Blackwell; compute capability 10.3, `sm_103`, against B200's `sm_100`): at the shapes profiled, cuBLAS picked the same kernel configuration on both, built for `sm_103` and `sm_100` respectively, and the scripts in this guide select FA4 on both. Still check that your own kernels support `sm_103`; the [cost of switching too early](#software-support-the-cost-of-switching-too-early) is smaller here than in the cross-generation case, not zero.
+- fp4 is the exception: nvfp4 reaches B300's faster `sm_103a` path with cuBLAS 13.4 (torch 2.14.1+cu132) but not with 13.1 (torch 2.14.0+cu130), and torch's mxfp4 kernel didn't use it with either torch build tested (notes 19 and 20 under the [MAMF table](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-matmul-flops-comparison-table)).
 
 ## Reproduce this benchmark
 
-Every number in this guide comes from the scripts in this folder. Nothing here is hand-entered — below is exactly which script produces which table/figure, so you can regenerate them (or re-run on your own GPUs/model). All scripts **auto-detect the GPU** (Hopper→FA3, Blackwell→FA4) and echo the resolved backend + full env in their output header, so the *same commands* run on both boxes.
+The H200 → B200 training and attention numbers in this guide come from the scripts in this folder; the MAMF/MSMF figures and the B300 section come from the [accelerator chapter](../../compute/accelerator/README.md#maximum-achievable-and-sustainable-matmul-flops-comparison-table), and the spec rows from the vendors' pages. Below is exactly which script produces which table/figure, so you can regenerate them (or re-run on your own GPUs/model). The three benchmark scripts **auto-detect the GPU** (H200→FA3, B200→FA4) and print the backend in their output header (`benchmark.py` and `bench_decompose.py` also print the software versions), so the *same commands* run on both boxes.
 
 ### Files at a glance
 
@@ -275,6 +317,13 @@ Run on both boxes; the FA4/FA3 ratio of `fwd_bwd_tflops` per seqlen is the "isol
 
 ```bash
 for L in 0 1; do USE_LIGER=$L deepspeed --num_gpus=8 bench_decompose.py; done  # L=0 base, L=1 Liger
+```
+
+```bash
+for L in 0 1; do for S in 32768 65536; do
+  SEQ_LEN=$S GRAD_CHECKPOINT=1 USE_LIGER=$L \
+    deepspeed --num_gpus=8 bench_decompose.py
+done; done  # the 32k and 64k table
 ```
 
 Run on both boxes. It measures the wall-clock step time (profiler off), then profiles one window and splits that measured time into an attention bucket (FlashAttention kernels) and an everything-else bucket by their share of compute-stream kernel time (NCCL comm overlaps backward and is excluded as hidden). Because both buckets are carved out of the *same* measured step, they reconcile with the total by construction — that's the **step-decomposition** table. The B200/H200 ratio per bucket is the per-bucket speedup (attention ~1.87×, dense path ~1.67×).
