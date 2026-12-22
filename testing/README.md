@@ -301,7 +301,7 @@ On a GPU-enabled setup, to test in CPU-only mode add `CUDA_VISIBLE_DEVICES=""`:
 CUDA_VISIBLE_DEVICES="" pytest tests/utils/test_logging.py
 ```
 
-or if you have multiple gpus, you can specify which one is to be used by `pytest`. For example, to use only the second gpu if you have gpus `0` and `1`, you can run:
+or if you have multiple GPUs, you can specify which one is to be used by `pytest`. For example, to use only the second GPU if you have GPUs `0` and `1`, you can run:
 
 ```bash
 CUDA_VISIBLE_DEVICES="1" pytest tests/utils/test_logging.py
@@ -321,7 +321,7 @@ Some tests must be run on CPU-only, others on either CPU or GPU or TPU, yet othe
 Let's depict the GPU requirements in the following table:
 
 
-| n gpus | decorator                      |
+| n GPUs | decorator                      |
 |--------|--------------------------------|
 | `>= 0` | `@require_torch`               |
 | `>= 1` | `@require_torch_gpu`           |
@@ -452,6 +452,7 @@ Often, there is a need to run the same test multiple times, but with different a
 
 ```python
 # test_this1.py
+import math
 import unittest
 from parameterized import parameterized
 
@@ -465,7 +466,7 @@ class TestMathUnitTest(unittest.TestCase):
         ]
     )
     def test_floor(self, name, input, expected):
-        assert_equal(math.floor(input), expected)
+        self.assertEqual(math.floor(input), expected)
 ```
 
 Now, by default this test will be run 3 times, each time with the last 3 arguments of `test_floor` being assigned the corresponding arguments in the parameter list.
@@ -473,13 +474,13 @@ Now, by default this test will be run 3 times, each time with the last 3 argumen
 And you could run just the `negative` and `integer` sets of params with:
 
 ```bash
-pytest -k "negative and integer" tests/test_mytest.py
+pytest -k "negative or integer" test_this1.py
 ```
 
 or all but `negative` sub-tests, with:
 
 ```bash
-pytest -k "not negative" tests/test_mytest.py
+pytest -k "not negative" test_this1.py
 ```
 
 Besides using the `-k` filter that was just mentioned, you can find out the exact name of each sub-test and run any or all of them using their exact names.
@@ -510,6 +511,8 @@ Here is the same example, this time using `pytest`'s `parametrize` marker:
 
 ```python
 # test_this2.py
+import math
+
 import pytest
 
 
@@ -522,7 +525,7 @@ import pytest
     ],
 )
 def test_floor(name, input, expected):
-    assert_equal(math.floor(input), expected)
+    assert math.floor(input) == expected
 ```
 
 Same as with `parameterized`, with `pytest.mark.parametrize` you can have a fine control over which sub-tests are run, if the `-k` filter doesn't do the job. Except, this parametrization function creates a slightly different set of names for the sub-tests. Here is what they look like:
