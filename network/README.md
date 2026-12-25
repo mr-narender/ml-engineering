@@ -1086,7 +1086,7 @@ and we hope that comms are faster than DL+compute, since if they aren't faster t
 
 When comms take longer than compute, the comms part that doesn't overlap is called "exposed communication". Here the compute is blocked waiting for the arrival of the data it needs to continue.
 
-For how much of it real frameworks expose on B200 nodes, see [Exposed Communication by Parallelism Pattern](exposed-communication.md).
+For how much of it real frameworks expose on B300 nodes, see [Exposed Communication by Parallelism Pattern](exposed-communication.md).
 
 
 #### Calculating TFLOPS
@@ -1236,7 +1236,7 @@ When you benchmark `all_reduce` to check your network against these numbers, e.g
 
 ### Exposed communication by parallelism pattern
 
-How much of each parallelism pattern's communication training can't overlap with compute, measured on B200 nodes, is covered in [Exposed Communication by Parallelism Pattern](exposed-communication.md).
+How much of each parallelism pattern's communication training can't overlap with compute, measured on B300 nodes, is covered in [Exposed Communication by Parallelism Pattern](exposed-communication.md).
 
 ## Important nuances
 
@@ -1776,7 +1776,7 @@ Now, when NCCL is initialized, it will look for a `libnccl-net.so` library and d
 
 On EFA that plugin is [aws-ofi-nccl](https://github.com/aws/aws-ofi-nccl). NCCL has no transport for that NIC, so it cannot run over EFA without the plugin.
 
-For more information about dynamic library loading see [this section](https://github.com/stas00/the-art-of-debugging/tree/master/compiled-programs#shared-libraries-ldsoconf-nm-unresolved-symbols-ldd-ld_library_path-ld_preload).
+For more information about dynamic library loading see [this section](https://github.com/stas00/the-art-of-debugging/tree/master/compiled-programs#debugging-shared-libraries-and-symbol-resolution).
 
 ### Other collective libraries
 
